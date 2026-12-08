@@ -4,63 +4,127 @@ import { Search, SlidersHorizontal, X } from "lucide-react";
 import { mockProducts, categoriesData } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
 
-const brandOptions = ["All", "Apple", "Samsung", "OnePlus", "Vivo", "boAt", "Spigen", "ZD Pro"];
+const brandOptions = [
+  "All",
+  "Apple",
+  "Samsung",
+  "OnePlus",
+  "Vivo",
+  "boAt",
+  "Spigen",
+  "ZD Pro",
+];
+
+const normalizeText = (val = "") =>
+  String(val).replace(/\s+/g, " ").trim().toLowerCase();
+
+const getCanonicalCategoryKey = (rawCat = "") => {
+  const val = normalizeText(rawCat);
+  if (!val || val === "all") return "all";
+  if (val.includes("smartphone")) return "smartphones";
+  if (val.includes("cover") || val.includes("case")) return "covers & cases";
+  if (val.includes("charger") || val.includes("cable")) {
+    return "chargers & cables";
+  }
+  if (
+    val.includes("earbud") ||
+    val.includes("audio") ||
+    val.includes("smartwatch")
+  ) {
+    return "earbuds & audio";
+  }
+  return val;
+};
+
+const matchesProductCategory = (productCategory = "", selectedCat = "All") => {
+  const selectedKey = getCanonicalCategoryKey(selectedCat);
+  if (selectedKey === "all") return true;
+
+  const productKey = getCanonicalCategoryKey(productCategory);
+  if (productKey === selectedKey) return true;
+
+  return normalizeText(productCategory).includes(normalizeText(selectedCat));
+};
 
 const Shop = ({ onAddToCart }) => {
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const initialCategory = searchParams.get("category") || "All";
-  const initialBrand = searchParams.get("brand") || "All";
-  const initialSearch = searchParams.get("search") || "";
+  const getUrlCategory = () =>
+    searchParams.get("category")?.replace(/\s+/g, " ").trim() || "All";
+  const getUrlBrand = () =>
+    searchParams.get("brand")?.replace(/\s+/g, " ").trim() || "All";
+  const getUrlSearch = () =>
+    searchParams.get("q") || searchParams.get("search") || "";
 
-  const [selectedCategory, setSelectedCategory] = useState(initialCategory);
-  const [selectedBrand, setSelectedBrand] = useState(initialBrand);
-  const [searchQuery, setSearchQuery] = useState(initialSearch);
+  const [selectedCategory, setSelectedCategory] = useState(getUrlCategory);
+  const [selectedBrand, setSelectedBrand] = useState(getUrlBrand);
+  const [searchQuery, setSearchQuery] = useState(getUrlSearch);
   const [sortBy, setSortBy] = useState("featured");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
 
   useEffect(() => {
-    setSelectedCategory(searchParams.get("category") || "All");
-    setSelectedBrand(searchParams.get("brand") || "All");
-    setSearchQuery(searchParams.get("search") || "");
+    setSelectedCategory(getUrlCategory());
+    setSelectedBrand(getUrlBrand());
+    setSearchQuery(getUrlSearch());
   }, [searchParams]);
 
   const categoryList = useMemo(() => {
+    const preferredLabels = [
+      "All",
+      "Smartphones",
+      "Trendy Back Covers",
+      "Fast Chargers & Cables",
+      "Earbuds & Audio",
+    ];
     const fromData = categoriesData.map((c) => c.title).filter(Boolean);
     const fromProducts = mockProducts.map((p) => p.category).filter(Boolean);
-    return ["All", ...new Set([...fromData, ...fromProducts])];
+
+    const seenKeys = new Set();
+    const list = [];
+
+    for (const item of [...preferredLabels, ...fromData, ...fromProducts]) {
+      const cleaned = String(item).replace(/\s+/g, " ").trim();
+      const canonical = getCanonicalCategoryKey(cleaned);
+      if (!canonical || seenKeys.has(canonical)) continue;
+
+      seenKeys.add(canonical);
+      list.push(cleaned);
+    }
+
+    return list;
   }, []);
 
   const filteredProducts = useMemo(() => {
     let list = [...mockProducts];
 
-    if (selectedCategory && selectedCategory !== "All") {
-      list = list.filter(
-        (p) => p.category?.toLowerCase() === selectedCategory.toLowerCase()
+    if (selectedCategory && getCanonicalCategoryKey(selectedCategory) !== "all") {
+      list = list.filter((p) =>
+        matchesProductCategory(p.category, selectedCategory)
       );
     }
 
-    if (selectedBrand && selectedBrand !== "All") {
-      list = list.filter(
-        (p) => p.brand?.toLowerCase() === selectedBrand.toLowerCase()
-      );
+    if (selectedBrand && normalizeText(selectedBrand) !== "all") {
+      const targetBrand = normalizeText(selectedBrand);
+      list = list.filter((p) => normalizeText(p.brand) === targetBrand);
     }
 
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
+      const q = normalizeText(searchQuery);
       list = list.filter(
         (p) =>
-          p.title?.toLowerCase().includes(q) ||
-          p.brand?.toLowerCase().includes(q) ||
-          p.category?.toLowerCase().includes(q) ||
-          p.description?.toLowerCase().includes(q)
+          normalizeText(p.title).includes(q) ||
+          normalizeText(p.brand).includes(q) ||
+          normalizeText(p.category).includes(q) ||
+          normalizeText(p.description).includes(q)
       );
     }
 
+    const getPrice = (item) => Number(item.sellingPrice ?? item.price ?? 0);
+
     if (sortBy === "price-low") {
-      list.sort((a, b) => Number(a.price) - Number(b.price));
+      list.sort((a, b) => getPrice(a) - getPrice(b));
     } else if (sortBy === "price-high") {
-      list.sort((a, b) => Number(b.price) - Number(a.price));
+      list.sort((a, b) => getPrice(b) - getPrice(a));
     } else if (sortBy === "rating") {
       list.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
     }
@@ -69,18 +133,26 @@ const Shop = ({ onAddToCart }) => {
   }, [selectedCategory, selectedBrand, searchQuery, sortBy]);
 
   const updateCategory = (cat) => {
-    setSelectedCategory(cat);
+    const cleanCat = String(cat).replace(/\s+/g, " ").trim();
+    setSelectedCategory(cleanCat);
     const next = new URLSearchParams(searchParams);
-    if (cat === "All") next.delete("category");
-    else next.set("category", cat);
+    if (getCanonicalCategoryKey(cleanCat) === "all") {
+      next.delete("category");
+    } else {
+      next.set("category", cleanCat);
+    }
     setSearchParams(next);
   };
 
   const updateBrand = (brand) => {
-    setSelectedBrand(brand);
+    const cleanBrand = String(brand).replace(/\s+/g, " ").trim();
+    setSelectedBrand(cleanBrand);
     const next = new URLSearchParams(searchParams);
-    if (brand === "All") next.delete("brand");
-    else next.set("brand", brand);
+    if (normalizeText(cleanBrand) === "all") {
+      next.delete("brand");
+    } else {
+      next.set("brand", cleanBrand);
+    }
     setSearchParams(next);
   };
 
@@ -92,6 +164,8 @@ const Shop = ({ onAddToCart }) => {
     setSearchParams({});
   };
 
+  const activeCategoryKey = getCanonicalCategoryKey(selectedCategory);
+
   const FilterSidebarContent = () => (
     <div className="space-y-6">
       {/* Categories */}
@@ -101,7 +175,7 @@ const Shop = ({ onAddToCart }) => {
         </h3>
         <div className="space-y-1">
           {categoryList.map((cat) => {
-            const active = selectedCategory.toLowerCase() === cat.toLowerCase();
+            const isActive = getCanonicalCategoryKey(cat) === activeCategoryKey;
             return (
               <button
                 key={cat}
@@ -110,10 +184,10 @@ const Shop = ({ onAddToCart }) => {
                   updateCategory(cat);
                   setShowMobileFilters(false);
                 }}
-                className={`w-full text-left px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer ${
-                  active
-                    ? "bg-orange-500 text-white font-bold"
-                    : "text-gray-700 hover:bg-orange-50 hover:text-orange-600"
+                className={`w-full text-left px-3 py-2 rounded-lg text-xs sm:text-sm transition cursor-pointer ${
+                  isActive
+                    ? "!bg-orange-500 !text-white font-bold shadow-2xs"
+                    : "bg-transparent text-gray-700 font-medium hover:bg-orange-50 hover:text-orange-600"
                 }`}
               >
                 {cat}
@@ -130,7 +204,7 @@ const Shop = ({ onAddToCart }) => {
         </h3>
         <div className="flex flex-wrap gap-1.5">
           {brandOptions.map((brand) => {
-            const active = selectedBrand.toLowerCase() === brand.toLowerCase();
+            const active = normalizeText(selectedBrand) === normalizeText(brand);
             return (
               <button
                 key={brand}
@@ -141,7 +215,7 @@ const Shop = ({ onAddToCart }) => {
                 }}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
                   active
-                    ? "bg-orange-500 text-white border-orange-500"
+                    ? "!bg-orange-500 !text-white border-orange-500"
                     : "bg-white text-gray-700 border-gray-300 hover:border-orange-500 hover:text-orange-600"
                 }`}
               >

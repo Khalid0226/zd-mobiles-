@@ -48,6 +48,25 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
   const firstName = user?.name ? user.name.split(" ")[0] : null;
   const currentPath = location.pathname;
+  const searchParams = new URLSearchParams(location.search);
+  const activeCategory = (searchParams.get("category") || "")
+    .trim()
+    .toLowerCase();
+
+  const isShopPage = currentPath === "/shop";
+  const isHotDealsActive = isShopPage && !activeCategory;
+  const isSmartphonesActive = isShopPage && activeCategory === "smartphones";
+  const isCoversActive =
+    isShopPage &&
+    (activeCategory === "covers & cases" || activeCategory.includes("cover"));
+  const isChargersActive =
+    isShopPage &&
+    (activeCategory === "chargers & cables" || activeCategory.includes("charger"));
+  const isAudioActive =
+    isShopPage &&
+    (activeCategory === "earbuds & audio" ||
+      activeCategory.includes("earbud") ||
+      activeCategory.includes("audio"));
 
   return (
     <>
@@ -154,7 +173,10 @@ const Navbar = ({ cartCount = 0, user = null }) => {
                 className="relative flex items-end gap-1 px-2 py-1 rounded border border-transparent hover:border-gray-600"
               >
                 <div className="relative">
-                  <ShoppingCart className="w-7 h-7 text-white" />
+                  <ShoppingCart
+                    className="w-7 h-7 text-white"
+                    strokeWidth={1.85}
+                  />
                   <span className="absolute -top-1.5 -right-1.5 bg-orange-500 text-white text-xs font-bold w-5 h-5 rounded-full flex items-center justify-center">
                     {cartCount}
                   </span>
@@ -196,36 +218,62 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             >
               <Menu className="w-4 h-4" /> All Categories
             </button>
+
             <Link
               to="/shop"
-              className="text-orange-400 font-semibold hover:underline"
+              className={`font-semibold transition ${
+                isHotDealsActive
+                  ? "text-orange-400 font-bold"
+                  : "text-gray-200 hover:text-orange-300"
+              }`}
             >
               Today&apos;s Hot Deals
             </Link>
+
             <Link
               to="/shop?category=Smartphones"
-              className="hover:text-orange-300"
+              className={`transition ${
+                isSmartphonesActive
+                  ? "text-orange-400 font-bold"
+                  : "text-gray-200 hover:text-orange-300"
+              }`}
             >
               Smartphones
             </Link>
+
             <Link
               to="/shop?category=Covers & Cases"
-              className="hover:text-orange-300"
+              className={`transition ${
+                isCoversActive
+                  ? "text-orange-400 font-bold"
+                  : "text-gray-200 hover:text-orange-300"
+              }`}
             >
               Trendy Covers
             </Link>
+
             <Link
               to="/shop?category=Chargers & Cables"
-              className="hover:text-orange-300"
+              className={`transition ${
+                isChargersActive
+                  ? "text-orange-400 font-bold"
+                  : "text-gray-200 hover:text-orange-300"
+              }`}
             >
               Fast Chargers
             </Link>
+
             <Link
               to="/shop?category=Earbuds & Audio"
-              className="hover:text-orange-300"
+              className={`transition ${
+                isAudioActive
+                  ? "text-orange-400 font-bold"
+                  : "text-gray-200 hover:text-orange-300"
+              }`}
             >
               Earbuds &amp; Audio
             </Link>
+
             <span className="ml-auto hidden sm:flex items-center gap-1 text-orange-300 font-medium">
               <MapPin className="w-3.5 h-3.5" /> Gomtipur Store, Ahmedabad
             </span>
@@ -324,7 +372,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             }`}
           >
             <div className="relative">
-              <ShoppingCart className="w-5 h-5" />
+              <ShoppingCart className="w-5 h-5" strokeWidth={1.9} />
               <span className="absolute -top-1.5 -right-2.5 bg-orange-500 text-white text-[10px] font-bold min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
                 {cartCount}
               </span>
@@ -341,7 +389,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
                 : "text-gray-200 hover:text-orange-400"
             }`}
           >
-            <Package className="w-5 h-5" />
+            <Package className="w-5 h-5" strokeWidth={1.9} />
             <span>Orders</span>
           </Link>
 
@@ -354,7 +402,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
                 : "text-gray-200 hover:text-orange-400"
             }`}
           >
-            <LayoutGrid className="w-5 h-5" />
+            <LayoutGrid className="w-5 h-5" strokeWidth={1.9} />
             <span>Category</span>
           </button>
 
@@ -368,7 +416,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
                 : "text-gray-200 hover:text-orange-400"
             }`}
           >
-            <User className="w-5 h-5" />
+            <User className="w-5 h-5" strokeWidth={1.9} />
             <span>{firstName || "Account"}</span>
           </Link>
         </div>
