@@ -34,6 +34,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
+    setMobileMenuOpen(false);
     const params = new URLSearchParams();
     if (selectedCategory && selectedCategory !== "All") {
       params.set("category", selectedCategory);
@@ -56,7 +57,11 @@ const Navbar = ({ cartCount = 0, user = null }) => {
           <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3">
             {/* Left: Brand Logo */}
             <div className="flex items-center shrink-0">
-              <Link to="/" className="flex items-center gap-2 group">
+              <Link
+                to="/"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center gap-2 group"
+              >
                 <img
                   src="/zd-logo.jpeg"
                   alt="ZD Mobile & Accessories"
@@ -311,8 +316,9 @@ const Navbar = ({ cartCount = 0, user = null }) => {
         <div className="grid grid-cols-4 h-14">
           <Link
             to="/cart"
+            onClick={() => setMobileMenuOpen(false)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
-              currentPath === "/cart"
+              !mobileMenuOpen && currentPath === "/cart"
                 ? "text-orange-400"
                 : "text-gray-200 hover:text-orange-400"
             }`}
@@ -328,8 +334,9 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
           <Link
             to="/orders"
+            onClick={() => setMobileMenuOpen(false)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
-              currentPath === "/orders"
+              !mobileMenuOpen && currentPath === "/orders"
                 ? "text-orange-400"
                 : "text-gray-200 hover:text-orange-400"
             }`}
@@ -340,7 +347,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
           <button
             type="button"
-            onClick={() => setMobileMenuOpen(true)}
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition cursor-pointer ${
               mobileMenuOpen
                 ? "text-orange-400"
@@ -353,8 +360,10 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
           <Link
             to="/login"
+            onClick={() => setMobileMenuOpen(false)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
-              currentPath === "/login" || currentPath === "/register"
+              !mobileMenuOpen &&
+              (currentPath === "/login" || currentPath === "/register")
                 ? "text-orange-400"
                 : "text-gray-200 hover:text-orange-400"
             }`}
