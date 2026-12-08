@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import {
   Star,
@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   Minus,
   Plus,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { mockProducts } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
@@ -37,6 +39,10 @@ const ProductDetail = ({ onAddToCart }) => {
   const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [addedToast, setAddedToast] = useState(false);
+
+  const touchStartX = useRef(null);
+  const touchStartY = useRef(null);
+  const touchDeltaX = useRef(0);
 
   useEffect(() => {
     setSelectedImage(0);
@@ -75,10 +81,19 @@ const ProductDetail = ({ onAddToCart }) => {
     return merged.slice(0, 7);
   }, [product]);
 
+  useEffect(() => {
+    if (selectedImage >= gallery.length && gallery.length > 0) {
+      setSelectedImage(0);
+    }
+  }, [gallery.length, selectedImage]);
+
+  const effectivePrice = Number(product?.sellingPrice ?? product?.price ?? 0);
+  const mrpPrice = Number(product?.mrp ?? 0);
+
   const discountPercent =
-    product.mrp && product.price && product.mrp > product.price
-      ? Math.round(((product.mrp - product.price) / product.mrp) * 100)
-      : product.discount || 0;
+    mrpPrice && effectivePrice && mrpPrice > effectivePrice
+      ? Math.round(((mrpPrice - effectivePrice) / mrpPrice) * 100)
+      : product?.discount || 0;
 
   const relatedProducts = mockProducts
     .filter(
@@ -86,6 +101,54 @@ const ProductDetail = ({ onAddToCart }) => {
         item._id !== product._id && item.category === product.category
     )
     .slice(0, 4);
+
+  const handlePrevImage = () => {
+    if (gallery.length <= 1) return;
+    setSelectedImage((prev) => (prev === 0 ? gallery.length - 1 : prev - 1));
+  };
+
+  const handleNextImage = () => {
+    if (gallery.length <= 1) return;
+    setSelectedImage((prev) => (prev === gallery.length - 1 ? 0 : prev + 1));
+  };
+
+  const handleTouchStart = (e) => {
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    touchStartX.current = touch.clientX;
+    touchStartY.current = touch.clientY;
+    touchDeltaX.current = 0;
+  };
+
+  const handleTouchMove = (e) => {
+    const touch = e.touches?.[0];
+    if (!touch || touchStartX.current === null) return;
+    touchDeltaX.current = touch.clientX - touchStartX.current;
+  };
+
+  const handleTouchEnd = (e) => {
+    if (touchStartX.current === null) return;
+    const touch = e.changedTouches?.[0];
+    const deltaX = touch
+      ? touch.clientX - touchStartX.current
+      : touchDeltaX.current;
+    const deltaY = touch
+      ? Math.abs(touch.clientY - (touchStartY.current ?? touch.clientY))
+      : 0;
+
+    const swipeThreshold = 45;
+    if (Math.abs(deltaX) > swipeThreshold && Math.abs(deltaX) > deltaY) {
+      if (deltaX < 0) {
+        handleNextImage();
+      } else {
+        handlePrevImage();
+      }
+    }
+
+    touchStartX.current = null;
+    touchStartY.current = null;
+    touchDeltaX.current = 0;
+  };
 
   const handleAdd = () => {
     if (onAddToCart) {
@@ -171,17 +234,67 @@ const ProductDetail = ({ onAddToCart }) => {
               ))}
             </div>
 
-            <div className="flex-1 aspect-square rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-4 relative overflow-hidden">
+            <div
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              className="flex-1 aspect-square rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-4 relative overflow-hidden select-none touch-pan-y"
+            >
               {discountPercent > 0 && (
-                <span className="absolute top-3 left-3 bg-orange-500 text-white text-xs font-extrabold px-2.5 py-1 rounded">
+                <span className="absolute top-3 left-3 z-10 bg-orange-500 text-white text-xs font-extrabold px-2.5 py-1 rounded">
                   {discountPercent}% OFF
                 </span>
               )}
+
+              {gallery.length > 1 && (
+                <span className="sm:hidden absolute top-3 right-3 z-10 bg-black/65 text-white text-[11px] font-semibold px-2 py-0.5 rounded-full">
+                  {selectedImage + 1} / {gallery.length}
+                </span>
+              )}
+
               <img
                 src={gallery[selectedImage] || product.image}
                 alt={product.title}
+                draggable={false}
                 className="w-full h-full object-contain hover:scale-105 transition-transform duration-300"
               />
+
+              {gallery.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handlePrevImage}
+                    aria-label="Previous product image"
+                    className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white border border-gray-200 items-center justify-center text-gray-800 shadow-xs cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNextImage}
+                    aria-label="Next product image"
+                    className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white border border-gray-200 items-center justify-center text-gray-800 shadow-xs cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+
+                  <div className="sm:hidden absolute bottom-2.5 inset-x-0 flex items-center justify-center gap-1.5 z-10">
+                    {gallery.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setSelectedImage(idx)}
+                        aria-label={`View image ${idx + 1}`}
+                        className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                          selectedImage === idx
+                            ? "w-4 bg-orange-500"
+                            : "w-1.5 bg-gray-400/80"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -189,7 +302,8 @@ const ProductDetail = ({ onAddToCart }) => {
           <div className="lg:col-span-4 space-y-4">
             <div>
               <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
-                {product.brand || "ZD Mobile"} • {product.category || "Accessories"}
+                {product.brand || "ZD Mobile"} •{" "}
+                {product.category || "Accessories"}
               </span>
               <h1 className="text-xl sm:text-2xl font-black text-gray-900 mt-1 leading-snug">
                 {product.title}
@@ -199,10 +313,12 @@ const ProductDetail = ({ onAddToCart }) => {
             {/* Rating */}
             <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
               <span className="inline-flex items-center gap-1 bg-orange-500 text-white text-xs font-bold px-2 py-0.5 rounded">
-                {product.rating || "4.5"} <Star className="w-3 h-3 fill-current" />
+                {product.rating || "4.5"}{" "}
+                <Star className="w-3 h-3 fill-current" />
               </span>
               <span className="text-xs text-gray-500">
-                {product.reviewsCount || 128} verified store ratings
+                {product.reviewCount || product.reviewsCount || 128} verified
+                store ratings
               </span>
             </div>
 
@@ -210,11 +326,11 @@ const ProductDetail = ({ onAddToCart }) => {
             <div className="space-y-1">
               <div className="flex items-baseline gap-2.5">
                 <span className="text-2xl sm:text-3xl font-black text-gray-900">
-                  ₹{Number(product.price).toLocaleString("en-IN")}
+                  ₹{effectivePrice.toLocaleString("en-IN")}
                 </span>
-                {product.mrp && product.mrp > product.price && (
+                {mrpPrice > effectivePrice && (
                   <span className="text-sm text-gray-400 line-through">
-                    MRP ₹{Number(product.mrp).toLocaleString("en-IN")}
+                    MRP ₹{mrpPrice.toLocaleString("en-IN")}
                   </span>
                 )}
               </div>
@@ -242,7 +358,7 @@ const ProductDetail = ({ onAddToCart }) => {
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                <span>Easy UPI, Card & Cash on Delivery options</span>
+                <span>Easy UPI, Card &amp; Cash on Delivery options</span>
               </div>
             </div>
           </div>
@@ -251,7 +367,7 @@ const ProductDetail = ({ onAddToCart }) => {
           <div className="lg:col-span-3">
             <div className="border border-gray-200 rounded-xl p-4 sm:p-5 bg-gray-50/60 space-y-4 sticky top-20">
               <div className="text-lg font-black text-gray-900">
-                ₹{Number(product.price).toLocaleString("en-IN")}
+                ₹{effectivePrice.toLocaleString("en-IN")}
               </div>
 
               <div className="text-xs font-bold text-emerald-700">
@@ -270,7 +386,9 @@ const ProductDetail = ({ onAddToCart }) => {
                   >
                     <Minus className="w-3.5 h-3.5" />
                   </button>
-                  <span className="px-3 font-bold text-gray-900">{quantity}</span>
+                  <span className="px-3 font-bold text-gray-900">
+                    {quantity}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setQuantity((q) => Math.min(10, q + 1))}
@@ -341,7 +459,8 @@ const ProductDetail = ({ onAddToCart }) => {
         {relatedProducts.length > 0 && (
           <section className="mt-10">
             <h2 className="text-lg sm:text-xl font-black text-gray-900 mb-4">
-              More in <span className="text-orange-600">{product.category}</span>
+              More in{" "}
+              <span className="text-orange-600">{product.category}</span>
             </h2>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5">
               {relatedProducts.map((item) => (
