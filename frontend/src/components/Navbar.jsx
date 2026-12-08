@@ -49,17 +49,8 @@ const Navbar = ({ cartCount = 0, user = null }) => {
       {/* MAIN TOP NAVBAR */}
       <div className="bg-[#131921] text-white px-3 lg:px-6 py-2.5">
         <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3">
-          {/* Left: Hamburger + Brand Logo */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded hover:bg-gray-800 text-white cursor-pointer"
-              aria-label="Open menu"
-            >
-              <Menu className="w-6 h-6" />
-            </button>
-
+          {/* Left: Brand Logo */}
+          <div className="flex items-center shrink-0">
             <Link to="/" className="flex items-center gap-2 group">
               <img
                 src="/zd-logo.jpeg"
@@ -124,7 +115,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             </button>
           </form>
 
-          {/* Right: Account, Orders, Cart */}
+          {/* Right: Account, Orders, Cart & Mobile Menu */}
           <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             <Link
               to="/login"
@@ -159,6 +150,15 @@ const Navbar = ({ cartCount = 0, user = null }) => {
               </div>
               <span className="hidden sm:inline font-bold text-sm">Cart</span>
             </Link>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 rounded hover:bg-gray-800 text-white cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="w-6 h-6" />
+            </button>
           </div>
         </div>
 
@@ -232,7 +232,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
       {/* MOBILE DRAWER */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex">
+        <div className="fixed inset-0 z-50 flex justify-end">
           <div
             onClick={() => setMobileMenuOpen(false)}
             className="fixed inset-0 bg-black/60"
