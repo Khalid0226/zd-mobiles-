@@ -650,7 +650,7 @@ const Home = ({ onAddToCart }) => {
         </div>
 
         {/* 3. CENTERED CATEGORY FILTER BAR */}
-        <div className="mt-6 bg-white rounded-xl border border-gray-200 shadow-sm p-2 sm:p-4 flex items-center justify-center flex-nowrap gap-1.5 sm:gap-2">
+        <div className="mt-6 bg-white rounded-xl border border-gray-200 shadow-sm p-2 sm:p-4 flex items-center justify-start sm:justify-center flex-nowrap overflow-x-auto gap-1.5 sm:gap-2">
           {categoryFilters.map((cat) => {
             const isActive = selectedCategory === cat.value;
             return (
@@ -658,7 +658,7 @@ const Home = ({ onAddToCart }) => {
                 key={cat.value}
                 type="button"
                 onClick={() => setSelectedCategory(cat.value)}
-                className={`px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg text-[11px] sm:text-sm font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-lg text-[11px] sm:text-sm font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
                   isActive
                     ? "bg-orange-500 text-white shadow-sm"
                     : "bg-gray-100 text-gray-700 hover:bg-orange-50 hover:text-orange-600"
@@ -670,7 +670,6 @@ const Home = ({ onAddToCart }) => {
           })}
         </div>
 
-        
         {/* 4. TODAY'S HOT DEALS */}
         <section className="mt-8">
           <div className="flex items-center justify-between mb-4">
