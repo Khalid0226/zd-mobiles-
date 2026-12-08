@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   ChevronLeft,
@@ -16,7 +16,8 @@ const slides = [
     id: 1,
     badge: "AHMEDABAD'S TRUSTED MOBILE STORE",
     title: "Flagship Smartphones at Unbeatable Prices",
-    subtitle: "iPhone 16, Samsung S24 & OnePlus 5G — Instant Store Pickup at Gomtipur",
+    subtitle:
+      "iPhone 16, Samsung S24 & OnePlus 5G — Instant Store Pickup at Gomtipur",
     cta: "Shop Smartphones",
     link: "/shop?category=Smartphones",
     bgGradient: "from-[#131921] via-[#232F3E] to-orange-900",
@@ -27,7 +28,8 @@ const slides = [
     id: 2,
     badge: "MEGA ACCESSORIES SALE",
     title: "Fast Chargers, Earbuds & MagSafe Covers",
-    subtitle: "Starting at just ₹149 • Genuine Warranty & Same-Day Ahmedabad Delivery",
+    subtitle:
+      "Starting at just ₹149 • Genuine Warranty & Same-Day Ahmedabad Delivery",
     cta: "Explore Accessories",
     link: "/shop",
     bgGradient: "from-orange-700 via-orange-600 to-[#131921]",
@@ -38,7 +40,8 @@ const slides = [
     id: 3,
     badge: "GOMTIPUR EXPRESS PICKUP",
     title: "Order Online & Pick Up in 60 Minutes",
-    subtitle: "Skip the wait — reserve your phone or accessory and collect with GST bill",
+    subtitle:
+      "Skip the wait — reserve your phone or accessory and collect with GST bill",
     cta: "View Store Deals",
     link: "/shop",
     bgGradient: "from-[#131921] via-orange-950 to-orange-700",
@@ -49,7 +52,8 @@ const slides = [
     id: 4,
     badge: "STYLE & PROTECTION COMBO",
     title: "Shockproof Covers, Tempered Glass & Smartwatches",
-    subtitle: "Upgrade your daily setup with trendy cases and fitness bands at combo prices",
+    subtitle:
+      "Upgrade your daily setup with trendy cases and fitness bands at combo prices",
     cta: "Shop Covers & Audio",
     link: "/shop?category=Covers & Cases",
     bgGradient: "from-orange-800 via-[#232F3E] to-[#131921]",
@@ -58,21 +62,65 @@ const slides = [
   },
 ];
 
-const brands = ["Apple", "Samsung", "OnePlus", "Vivo", "boAt", "Spigen", "ZD Pro"];
+const brands = [
+  "Apple",
+  "Samsung",
+  "OnePlus",
+  "Vivo",
+  "boAt",
+  "Spigen",
+  "ZD Pro",
+];
 
 const Home = ({ onAddToCart }) => {
   const [current, setCurrent] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const touchStartX = useRef(null);
+  const touchEndX = useRef(null);
+
+  const goToNext = () => {
+    setCurrent((prev) => (prev + 1) % slides.length);
+  };
+
+  const goToPrev = () => {
+    setCurrent((prev) => (prev - 1 + slides.length) % slides.length);
+  };
 
   useEffect(() => {
     if (isPaused) return;
 
     const timer = setInterval(() => {
       setCurrent((prev) => (prev + 1) % slides.length);
-    }, 2000);
+    }, 2500);
 
     return () => clearInterval(timer);
   }, [isPaused]);
+
+  const handleTouchStart = (e) => {
+    setIsPaused(true);
+    touchStartX.current = e.touches[0].clientX;
+    touchEndX.current = null;
+  };
+
+  const handleTouchMove = (e) => {
+    touchEndX.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = () => {
+    if (touchStartX.current !== null && touchEndX.current !== null) {
+      const diff = touchStartX.current - touchEndX.current;
+      if (Math.abs(diff) > 40) {
+        if (diff > 0) {
+          goToNext();
+        } else {
+          goToPrev();
+        }
+      }
+    }
+    touchStartX.current = null;
+    touchEndX.current = null;
+    setIsPaused(false);
+  };
 
   const slide = slides[current];
 
@@ -80,19 +128,22 @@ const Home = ({ onAddToCart }) => {
     <div className="bg-gray-100 min-h-screen pb-14">
       {/* 1. HERO BANNER SLIDER */}
       <div
-        className="relative w-full overflow-hidden"
+        className="relative w-full overflow-hidden select-none"
         onMouseEnter={() => setIsPaused(true)}
         onMouseLeave={() => setIsPaused(false)}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
       >
         <div
-          className={`bg-gradient-to-r ${slide.bgGradient} text-white transition-all duration-500 min-h-[260px] sm:min-h-[340px] lg:min-h-[410px] flex items-center`}
+          className={`bg-gradient-to-r ${slide.bgGradient} text-white transition-all duration-500 min-h-[280px] sm:min-h-[340px] lg:min-h-[410px] flex items-center`}
         >
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-14 w-full grid grid-cols-1 md:grid-cols-2 gap-6 items-center py-8 pb-16 sm:pb-24">
-            <div className="space-y-3 sm:space-y-4 z-10">
+          <div className="max-w-[1440px] mx-auto px-9 sm:px-12 lg:px-14 w-full grid grid-cols-1 md:grid-cols-2 gap-6 items-center py-7 pb-16 sm:pb-24">
+            <div className="space-y-2.5 sm:space-y-4 z-10">
               <span className="inline-block bg-orange-500/20 border border-orange-400 text-orange-300 text-[10px] sm:text-xs font-bold px-3 py-1 rounded-full tracking-wider">
                 {slide.badge}
               </span>
-              <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black leading-tight">
+              <h1 className="text-xl sm:text-4xl lg:text-5xl font-black leading-tight">
                 {slide.title}
               </h1>
               <p className="text-xs sm:text-base text-gray-200 max-w-lg">
@@ -101,7 +152,7 @@ const Home = ({ onAddToCart }) => {
               <div className="pt-1">
                 <Link
                   to={slide.link}
-                  className="inline-block bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs sm:text-sm px-6 py-3 rounded-md shadow-lg transition"
+                  className="inline-block bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs sm:text-sm px-5 sm:px-6 py-2.5 sm:py-3 rounded-md shadow-lg transition"
                 >
                   {slide.cta} →
                 </Link>
@@ -117,18 +168,18 @@ const Home = ({ onAddToCart }) => {
             </div>
           </div>
 
-          {/* Slide Dots (Index Indicators) */}
-          <div className="hidden sm:flex items-center gap-2 absolute bottom-20 sm:bottom-24 left-1/2 -translate-x-1/2 mb-1.5 z-20">
+          {/* Slide Dots (Visible on Mobile & Desktop) */}
+          <div className="flex items-center gap-2 absolute bottom-12 sm:bottom-24 left-1/2 -translate-x-1/2 z-30">
             {slides.map((item, index) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setCurrent(index)}
                 aria-label={`Go to slide ${index + 1}`}
-                className={`h-2 rounded-full transition-all cursor-pointer ${
+                className={`h-2.5 rounded-full transition-all cursor-pointer ${
                   current === index
-                    ? "w-7 bg-orange-500 mb-0.5"
-                    : "w-2 bg-white/50 hover:bg-white/80 mb-0.5"
+                    ? "w-7 bg-orange-500"
+                    : "w-2.5 bg-white/60 hover:bg-white/90"
                 }`}
               />
             ))}
@@ -139,15 +190,17 @@ const Home = ({ onAddToCart }) => {
 
         <button
           type="button"
-          onClick={() => setCurrent((prev) => (prev - 1 + slides.length) % slides.length)}
-          className="absolute left-2 top-1/3 -translate-y-1/2 bg-black/30 hover:bg-black/60 text-white p-1.5 sm:p-2 rounded-full cursor-pointer"
+          onClick={goToPrev}
+          aria-label="Previous slide"
+          className="z-30 absolute left-2 top-1/2 -translate-y-1/2 sm:top-1/3 bg-black/45 hover:bg-black/70 text-white p-1.5 sm:p-2 rounded-full cursor-pointer"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
         <button
           type="button"
-          onClick={() => setCurrent((prev) => (prev + 1) % slides.length)}
-          className="absolute right-2 top-1/3 -translate-y-1/2 bg-black/30 hover:bg-black/60 text-white p-1.5 sm:p-2 rounded-full cursor-pointer"
+          onClick={goToNext}
+          aria-label="Next slide"
+          className="z-30 absolute right-2 top-1/2 -translate-y-1/2 sm:top-1/3 bg-black/45 hover:bg-black/70 text-white p-1.5 sm:p-2 rounded-full cursor-pointer"
         >
           <ChevronRight className="w-5 h-5" />
         </button>
@@ -156,7 +209,7 @@ const Home = ({ onAddToCart }) => {
       {/* MAIN CONTAINER */}
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
         {/* 2. OVERLAPPING 4 CATEGORY CARDS */}
-        <div className="relative z-20 -mt-10 sm:-mt-20 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
+        <div className="relative z-20 -mt-9 sm:-mt-20 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
           {categoriesData.map((cat) => (
             <Link
               key={cat.id}
@@ -194,8 +247,12 @@ const Home = ({ onAddToCart }) => {
               <Store className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs sm:text-sm font-bold text-gray-900">Gomtipur Store Pickup</p>
-              <p className="text-[11px] text-gray-500">Order online, pick up in 1 hr</p>
+              <p className="text-xs sm:text-sm font-bold text-gray-900">
+                Gomtipur Store Pickup
+              </p>
+              <p className="text-[11px] text-gray-500">
+                Order online, pick up in 1 hr
+              </p>
             </div>
           </div>
 
@@ -204,8 +261,12 @@ const Home = ({ onAddToCart }) => {
               <Truck className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs sm:text-sm font-bold text-gray-900">Ahmedabad Express Delivery</p>
-              <p className="text-[11px] text-gray-500">Same-day local dispatch</p>
+              <p className="text-xs sm:text-sm font-bold text-gray-900">
+                Ahmedabad Express Delivery
+              </p>
+              <p className="text-[11px] text-gray-500">
+                Same-day local dispatch
+              </p>
             </div>
           </div>
 
@@ -214,8 +275,12 @@ const Home = ({ onAddToCart }) => {
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs sm:text-sm font-bold text-gray-900">100% Genuine & GST Bill</p>
-              <p className="text-[11px] text-gray-500">Official brand warranty</p>
+              <p className="text-xs sm:text-sm font-bold text-gray-900">
+                100% Genuine &amp; GST Bill
+              </p>
+              <p className="text-[11px] text-gray-500">
+                Official brand warranty
+              </p>
             </div>
           </div>
 
@@ -224,8 +289,12 @@ const Home = ({ onAddToCart }) => {
               <PhoneCall className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs sm:text-sm font-bold text-gray-900">WhatsApp Order Support</p>
-              <p className="text-[11px] text-gray-500">Direct help from shop team</p>
+              <p className="text-xs sm:text-sm font-bold text-gray-900">
+                WhatsApp Order Support
+              </p>
+              <p className="text-[11px] text-gray-500">
+                Direct help from shop team
+              </p>
             </div>
           </div>
         </div>
@@ -235,10 +304,10 @@ const Home = ({ onAddToCart }) => {
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-lg sm:text-2xl font-black text-gray-900">
-                Today's <span className="text-orange-600">Hot Deals</span>
+                Today&apos;s <span className="text-orange-600">Hot Deals</span>
               </h2>
               <p className="text-xs sm:text-sm text-gray-500">
-                Best prices on smartphones & accessories in Ahmedabad
+                Best prices on smartphones &amp; accessories in Ahmedabad
               </p>
             </div>
             <Link
