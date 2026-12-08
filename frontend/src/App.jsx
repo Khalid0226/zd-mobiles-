@@ -7,6 +7,7 @@ import ProductDetail from "./pages/ProductDetail";
 import Cart from "./pages/Cart";
 import Orders from "./pages/Orders";
 import Login from "./pages/auth/Login";
+import Account from "./pages/Account";
 import Register from "./pages/auth/Register";
 import Footer from "./components/Footer";
 
@@ -165,6 +166,18 @@ function App() {
               element={
                 <Login
                   user={user}
+                  onAuthSuccess={handleAuthSuccess}
+                  onLogout={handleLogout}
+                />
+              }
+            />
+            <Route
+              path="/account"
+              element={
+                <Account
+                  user={user}
+                  orders={orders}
+                  cartCount={totalCartItems}
                   onAuthSuccess={handleAuthSuccess}
                   onLogout={handleLogout}
                 />
