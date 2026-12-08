@@ -11,8 +11,6 @@ import {
   CheckCircle2,
   Minus,
   Plus,
-  ChevronLeft,
-  ChevronRight,
 } from "lucide-react";
 import { mockProducts } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
@@ -246,12 +244,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 </span>
               )}
 
-              {gallery.length > 1 && (
-                <span className="sm:hidden absolute top-3 right-3 z-10 bg-black/65 text-white text-[11px] font-semibold px-2 py-0.5 rounded-full">
-                  {selectedImage + 1} / {gallery.length}
-                </span>
-              )}
-
               <img
                 src={gallery[selectedImage] || product.image}
                 alt={product.title}
@@ -260,40 +252,21 @@ const ProductDetail = ({ onAddToCart }) => {
               />
 
               {gallery.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handlePrevImage}
-                    aria-label="Previous product image"
-                    className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white border border-gray-200 items-center justify-center text-gray-800 shadow-xs cursor-pointer"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleNextImage}
-                    aria-label="Next product image"
-                    className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white border border-gray-200 items-center justify-center text-gray-800 shadow-xs cursor-pointer"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-
-                  <div className="sm:hidden absolute bottom-2.5 inset-x-0 flex items-center justify-center gap-1.5 z-10">
-                    {gallery.map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setSelectedImage(idx)}
-                        aria-label={`View image ${idx + 1}`}
-                        className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                          selectedImage === idx
-                            ? "w-4 bg-orange-500"
-                            : "w-1.5 bg-gray-400/80"
-                        }`}
-                      />
-                    ))}
-                  </div>
-                </>
+                <div className="sm:hidden absolute bottom-2.5 inset-x-0 flex items-center justify-center gap-1.5 z-10">
+                  {gallery.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setSelectedImage(idx)}
+                      aria-label={`View image ${idx + 1}`}
+                      className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                        selectedImage === idx
+                          ? "w-4 bg-orange-500"
+                          : "w-1.5 bg-gray-400/80"
+                      }`}
+                    />
+                  ))}
+                </div>
               )}
             </div>
           </div>
