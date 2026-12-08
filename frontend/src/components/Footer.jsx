@@ -222,11 +222,13 @@ const Footer = () => {
 
         {/* 3. Brand, Social Buttons & Store Pill Bar */}
         <div className="max-w-[1200px] mx-auto px-4 sm:px-8 py-6 flex flex-wrap items-center justify-center gap-3 sm:gap-4 border-t border-gray-700/70">
-          <Link to="/" className="flex items-center gap-1.5 mr-1">
-            <span className="bg-orange-500 text-white font-black text-base px-2.5 py-0.5 rounded">
-              ZD
-            </span>
-            <span className="font-bold text-sm tracking-wide text-white flex items-center gap-1">
+          <Link to="/" className="flex items-center gap-2 mr-1 group">
+            <img
+              src="/zd-logo.jpeg"
+              alt="ZD Mobile & Accessories"
+              className="h-9 w-auto rounded-md object-contain bg-orange-500"
+            />
+            <span className="font-bold text-sm tracking-wide text-white group-hover:text-orange-300 transition flex items-center gap-1">
               MOBILE <Smartphone className="w-3.5 h-3.5 text-orange-400" />
             </span>
           </Link>

@@ -34,10 +34,12 @@ const Register = ({ onAuthSuccess }) => {
   return (
     <div className="bg-gray-100 min-h-[78vh] py-8 sm:py-10 px-4">
       <div className="max-w-md mx-auto bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
-        <div className="bg-gray-900 text-white px-6 py-5 text-center space-y-1">
-          <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-orange-400 bg-orange-500/10 border border-orange-400/30 px-2.5 py-0.5 rounded-full">
-            ZD Mobile &amp; Accessories
-          </span>
+        <div className="bg-gray-900 text-white px-6 py-5 text-center space-y-2">
+          <img
+            src="/zd-logo.jpeg"
+            alt="ZD Mobile & Accessories"
+            className="h-12 w-auto mx-auto rounded-lg object-contain bg-orange-500"
+          />
           <h1 className="text-xl font-black tracking-tight">
             Create Customer Account
           </h1>

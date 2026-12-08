@@ -12,9 +12,10 @@ import {
   ShieldCheck,
   ChevronDown,
 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
-const Navbar = ({ cartCount = 0 }) => {
+const Navbar = ({ cartCount = 0, user = null }) => {
+  const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
@@ -28,37 +29,56 @@ const Navbar = ({ cartCount = 0 }) => {
     "Smartwatches",
   ];
 
+  const handleSearchSubmit = (e) => {
+    e.preventDefault();
+    const params = new URLSearchParams();
+    if (selectedCategory && selectedCategory !== "All") {
+      params.set("category", selectedCategory);
+    }
+    if (searchQuery.trim()) {
+      params.set("q", searchQuery.trim());
+    }
+    const queryStr = params.toString();
+    navigate(queryStr ? `/shop?${queryStr}` : "/shop");
+  };
+
+  const firstName = user?.name ? user.name.split(" ")[0] : null;
+
   return (
     <header className="sticky top-0 z-50 w-full shadow-md">
       {/* MAIN TOP NAVBAR */}
       <div className="bg-[#131921] text-white px-3 lg:px-6 py-2.5">
         <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3">
-          {/* Left: Hamburger + Logo */}
-          <div className="flex items-center gap-2">
+          {/* Left: Hamburger + Brand Logo */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded hover:bg-gray-800 text-white"
+              className="lg:hidden p-1.5 rounded hover:bg-gray-800 text-white cursor-pointer"
+              aria-label="Open menu"
             >
               <Menu className="w-6 h-6" />
             </button>
 
-            <Link to="/" className="flex items-center gap-1.5 group">
-              <div className="bg-orange-500 text-white font-black text-xl px-2 py-0.5 rounded-md group-hover:bg-orange-600 transition">
-                ZD
-              </div>
-              <div className="leading-tight">
-                <span className="font-bold text-lg tracking-wide block">
-                  MOBILE
+            <Link to="/" className="flex items-center gap-2 group">
+              <img
+                src="/zd-logo.jpeg"
+                alt="ZD Mobile & Accessories"
+                className="h-9 sm:h-10 w-auto rounded-md object-contain bg-orange-500"
+              />
+              <div className="leading-tight hidden sm:block">
+                <span className="font-extrabold text-sm tracking-wide block text-white group-hover:text-orange-300 transition">
+                  ZD MOBILE
                 </span>
-                <span className="text-[10px] text-orange-400 font-medium block -mt-1">
-                  & ACCESSORIES
+                <span className="text-[10px] text-orange-400 font-semibold block -mt-0.5">
+                  &amp; ACCESSORIES
                 </span>
               </div>
             </Link>
           </div>
 
           {/* Delivery Location (Desktop) */}
-          <div className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded border border-transparent hover:border-gray-600 cursor-pointer">
+          <div className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded border border-transparent hover:border-gray-600 cursor-pointer shrink-0">
             <MapPin className="w-4 h-4 text-orange-400 shrink-0 mt-2" />
             <div className="text-xs leading-tight">
               <span className="text-gray-300 block">Deliver to Ahmedabad</span>
@@ -67,11 +87,15 @@ const Navbar = ({ cartCount = 0 }) => {
           </div>
 
           {/* Search Bar (Desktop & Tablet) */}
-          <div className="hidden md:flex flex-1 max-w-3xl h-10 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-orange-500 bg-white">
+          <form
+            onSubmit={handleSearchSubmit}
+            className="hidden md:flex flex-1 max-w-3xl h-10 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-orange-500 bg-white"
+          >
             <div className="relative bg-gray-100 border-r border-gray-300 flex items-center">
               <select
                 value={selectedCategory}
                 onChange={(e) => setSelectedCategory(e.target.value)}
+                aria-label="Select category"
                 className="appearance-none bg-transparent text-gray-700 text-xs font-medium pl-3 pr-7 h-full outline-none cursor-pointer"
               >
                 {categories.map((cat) => (
@@ -91,21 +115,27 @@ const Navbar = ({ cartCount = 0 }) => {
               className="flex-1 px-3 text-sm text-gray-900 outline-none"
             />
 
-            <button className="bg-orange-500 hover:bg-orange-600 text-white px-5 flex items-center justify-center transition cursor-pointer">
+            <button
+              type="submit"
+              className="bg-orange-500 hover:bg-orange-600 text-white px-5 flex items-center justify-center transition cursor-pointer"
+              aria-label="Search"
+            >
               <Search className="w-5 h-5" />
             </button>
-          </div>
+          </form>
 
           {/* Right: Account, Orders, Cart */}
-          <div className="flex items-center gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             <Link
               to="/login"
               className="flex items-center gap-1 px-2 py-1 rounded border border-transparent hover:border-gray-600"
             >
               <User className="w-5 h-5 md:hidden text-orange-400" />
               <div className="hidden md:block text-xs leading-tight">
-                <span className="text-gray-300 block">Hello, Sign in</span>
-                <span className="font-bold text-white">Account & Lists</span>
+                <span className="text-gray-300 block">
+                  {firstName ? `Hello, ${firstName}` : "Hello, Sign in"}
+                </span>
+                <span className="font-bold text-white">Account &amp; Lists</span>
               </div>
             </Link>
 
@@ -114,7 +144,7 @@ const Navbar = ({ cartCount = 0 }) => {
               className="hidden lg:block px-2 py-1 rounded border border-transparent hover:border-gray-600 text-xs leading-tight"
             >
               <span className="text-gray-300 block">Returns</span>
-              <span className="font-bold text-white">& Orders</span>
+              <span className="font-bold text-white">&amp; Orders</span>
             </Link>
 
             <Link
@@ -133,7 +163,10 @@ const Navbar = ({ cartCount = 0 }) => {
         </div>
 
         {/* Mobile Search Bar */}
-        <div className="md:hidden mt-2.5 flex h-10 rounded-lg overflow-hidden bg-white focus-within:ring-2 focus-within:ring-orange-500">
+        <form
+          onSubmit={handleSearchSubmit}
+          className="md:hidden mt-2.5 flex h-10 rounded-lg overflow-hidden bg-white focus-within:ring-2 focus-within:ring-orange-500"
+        >
           <input
             type="text"
             value={searchQuery}
@@ -141,35 +174,55 @@ const Navbar = ({ cartCount = 0 }) => {
             placeholder="Search mobiles, covers, chargers..."
             className="flex-1 px-3 text-sm text-gray-900 outline-none"
           />
-          <button className="bg-orange-500 active:bg-orange-600 text-white px-4 flex items-center justify-center">
+          <button
+            type="submit"
+            className="bg-orange-500 active:bg-orange-600 text-white px-4 flex items-center justify-center"
+            aria-label="Search"
+          >
             <Search className="w-5 h-5" />
           </button>
-        </div>
+        </form>
       </div>
 
       {/* SUB-NAVBAR */}
       <div className="bg-[#232F3E] text-white text-xs sm:text-sm px-3 lg:px-6 py-2">
         <div className="max-w-[1440px] mx-auto flex items-center gap-4 overflow-x-auto no-scrollbar whitespace-nowrap">
           <button
+            type="button"
             onClick={() => setMobileMenuOpen(true)}
             className="hidden lg:flex items-center gap-1 font-bold hover:text-orange-400 cursor-pointer"
           >
             <Menu className="w-4 h-4" /> All Categories
           </button>
-          <Link to="/shop" className="text-orange-400 font-semibold hover:underline">
-            Today's Hot Deals
+          <Link
+            to="/shop"
+            className="text-orange-400 font-semibold hover:underline"
+          >
+            Today&apos;s Hot Deals
           </Link>
-          <Link to="/shop?category=Smartphones" className="hover:text-orange-300">
+          <Link
+            to="/shop?category=Smartphones"
+            className="hover:text-orange-300"
+          >
             Smartphones
           </Link>
-          <Link to="/shop?category=Covers & Cases" className="hover:text-orange-300">
+          <Link
+            to="/shop?category=Covers & Cases"
+            className="hover:text-orange-300"
+          >
             Trendy Covers
           </Link>
-          <Link to="/shop?category=Chargers & Cables" className="hover:text-orange-300">
+          <Link
+            to="/shop?category=Chargers & Cables"
+            className="hover:text-orange-300"
+          >
             Fast Chargers
           </Link>
-          <Link to="/shop?category=Earbuds & Audio" className="hover:text-orange-300">
-            Earbuds & Audio
+          <Link
+            to="/shop?category=Earbuds & Audio"
+            className="hover:text-orange-300"
+          >
+            Earbuds &amp; Audio
           </Link>
           <span className="ml-auto hidden sm:flex items-center gap-1 text-orange-300 font-medium">
             <MapPin className="w-3.5 h-3.5" /> Gomtipur Store, Ahmedabad
@@ -186,13 +239,26 @@ const Navbar = ({ cartCount = 0 }) => {
           />
           <div className="relative w-72 max-w-[80vw] bg-white h-full z-10 flex flex-col shadow-2xl">
             <div className="bg-[#131921] text-white p-4 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-orange-500 flex items-center justify-center font-bold">
-                  <User className="w-5 h-5" />
-                </div>
-                <span className="font-bold text-base">Hello, Sign In</span>
-              </div>
-              <button onClick={() => setMobileMenuOpen(false)}>
+              <Link
+                to="/login"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center gap-2.5 min-w-0"
+              >
+                <img
+                  src="/zd-logo.jpeg"
+                  alt="ZD Mobile"
+                  className="w-8 h-8 rounded-md object-contain bg-orange-500 shrink-0"
+                />
+                <span className="font-bold text-sm truncate">
+                  {firstName ? `Hello, ${firstName}` : "Hello, Sign In"}
+                </span>
+              </Link>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="cursor-pointer"
+                aria-label="Close menu"
+              >
                 <X className="w-6 h-6" />
               </button>
             </div>
@@ -202,18 +268,36 @@ const Navbar = ({ cartCount = 0 }) => {
                 Categories
               </p>
               <div className="space-y-3 font-medium">
-                <p className="flex items-center gap-2">
+                <Link
+                  to="/shop?category=Smartphones"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2 hover:text-orange-600"
+                >
                   <Smartphone className="w-4 h-4 text-orange-500" /> Smartphones
-                </p>
-                <p className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-orange-500" /> Covers & Tempered Glass
-                </p>
-                <p className="flex items-center gap-2">
-                  <Headphones className="w-4 h-4 text-orange-500" /> Earbuds & Audio
-                </p>
-                <p className="flex items-center gap-2">
+                </Link>
+                <Link
+                  to="/shop?category=Covers & Cases"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2 hover:text-orange-600"
+                >
+                  <ShieldCheck className="w-4 h-4 text-orange-500" /> Covers
+                  &amp; Tempered Glass
+                </Link>
+                <Link
+                  to="/shop?category=Earbuds & Audio"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2 hover:text-orange-600"
+                >
+                  <Headphones className="w-4 h-4 text-orange-500" /> Earbuds
+                  &amp; Audio
+                </Link>
+                <Link
+                  to="/shop?category=Smartwatches"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2 hover:text-orange-600"
+                >
                   <Watch className="w-4 h-4 text-orange-500" /> Smartwatches
-                </p>
+                </Link>
               </div>
             </div>
           </div>

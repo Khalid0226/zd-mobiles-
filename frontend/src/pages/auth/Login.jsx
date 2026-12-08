@@ -48,9 +48,11 @@ const Login = ({ user, onAuthSuccess, onLogout }) => {
         <div className="max-w-2xl mx-auto bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
           <div className="bg-gray-900 text-white px-6 py-5 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-xl bg-orange-600 text-white font-black text-lg flex items-center justify-center shrink-0">
-                {(user.name || "Z").charAt(0).toUpperCase()}
-              </div>
+              <img
+                src="/zd-logo.jpeg"
+                alt="ZD Mobile & Accessories"
+                className="h-11 w-auto rounded-lg object-contain bg-orange-500 shrink-0"
+              />
               <div>
                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-orange-400 block">
                   ZD Mobile Customer Account
@@ -131,10 +133,12 @@ const Login = ({ user, onAuthSuccess, onLogout }) => {
   return (
     <div className="bg-gray-100 min-h-[78vh] py-8 sm:py-10 px-4">
       <div className="max-w-md mx-auto bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
-        <div className="bg-gray-900 text-white px-6 py-5 text-center space-y-1">
-          <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-orange-400 bg-orange-500/10 border border-orange-400/30 px-2.5 py-0.5 rounded-full">
-            ZD Mobile &amp; Accessories
-          </span>
+        <div className="bg-gray-900 text-white px-6 py-5 text-center space-y-2">
+          <img
+            src="/zd-logo.jpeg"
+            alt="ZD Mobile & Accessories"
+            className="h-12 w-auto mx-auto rounded-lg object-contain bg-orange-500"
+          />
           <h1 className="text-xl font-black tracking-tight">
             Sign In to Your Account
           </h1>
