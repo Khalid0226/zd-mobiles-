@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import React, { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
 import {
   Mail,
   Lock,
@@ -8,13 +8,34 @@ import {
   Package,
   ShoppingBag,
   ShieldCheck,
+  Pencil,
+  Check,
+  X,
 } from "lucide-react";
 
 const Login = ({ user, onAuthSuccess, onLogout }) => {
-  const navigate = useNavigate();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    name: "",
+    phone: "",
+    email: "",
+    address: "",
+  });
+
+  useEffect(() => {
+    if (user) {
+      setProfileForm({
+        name: user.name || "",
+        phone: user.phone || "",
+        email: user.email || "",
+        address: user.address || "Gomtipur, Ahmedabad, Gujarat",
+      });
+    }
+  }, [user]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -39,7 +60,22 @@ const Login = ({ user, onAuthSuccess, onLogout }) => {
     };
 
     if (onAuthSuccess) onAuthSuccess(sessionUser);
-    navigate("/shop");
+    setIdentifier("");
+    setPassword("");
+  };
+
+  const handleSaveProfile = (e) => {
+    e.preventDefault();
+    const updatedUser = {
+      ...user,
+      name: profileForm.name.trim() || user?.name || "ZD Customer",
+      phone: profileForm.phone.trim(),
+      email: profileForm.email.trim(),
+      address:
+        profileForm.address.trim() || "Gomtipur, Ahmedabad, Gujarat",
+    };
+    if (onAuthSuccess) onAuthSuccess(updatedUser);
+    setIsEditing(false);
   };
 
   if (user) {
@@ -61,46 +97,144 @@ const Login = ({ user, onAuthSuccess, onLogout }) => {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-red-500/20 text-white hover:text-red-200 border border-white/15 text-xs font-bold px-3.5 py-2 rounded-lg transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
+            <div className="flex items-center gap-2">
+              {!isEditing && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(true)}
+                  className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-orange-500/30 text-white border border-white/15 text-xs font-bold px-3 py-2 rounded-lg transition cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Edit Profile
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-red-500/20 text-white hover:text-red-200 border border-white/15 text-xs font-bold px-3.5 py-2 rounded-lg transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
           </div>
 
           <div className="p-6 space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
-              <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-1">
-                <span className="text-[11px] font-bold text-gray-400 uppercase block">
-                  Mobile Number
-                </span>
-                <p className="font-bold text-gray-900">
-                  {user.phone || "Not provided"}
-                </p>
-              </div>
+            {isEditing ? (
+              <form onSubmit={handleSaveProfile} className="space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={profileForm.name}
+                      onChange={(e) =>
+                        setProfileForm({ ...profileForm, name: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
 
-              <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-1">
-                <span className="text-[11px] font-bold text-gray-400 uppercase block">
-                  Email Address
-                </span>
-                <p className="font-bold text-gray-900 truncate">
-                  {user.email || "Not provided"}
-                </p>
-              </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">
+                      Mobile Number
+                    </label>
+                    <input
+                      type="text"
+                      value={profileForm.phone}
+                      onChange={(e) =>
+                        setProfileForm({ ...profileForm, phone: e.target.value })
+                      }
+                      placeholder="Enter mobile number"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
 
-              <div className="sm:col-span-2 bg-orange-50/60 border border-orange-200/70 rounded-xl p-3.5 flex items-start gap-2.5">
-                <MapPin className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-[11px] font-bold text-gray-500 uppercase block">
-                    Preferred Store / Delivery Area
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">
+                      Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={profileForm.email}
+                      onChange={(e) =>
+                        setProfileForm({ ...profileForm, email: e.target.value })
+                      }
+                      placeholder="Enter email address"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1">
+                      Delivery / Pickup Area
+                    </label>
+                    <input
+                      type="text"
+                      value={profileForm.address}
+                      onChange={(e) =>
+                        setProfileForm({
+                          ...profileForm,
+                          address: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl transition cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    Save Changes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditing(false)}
+                    className="inline-flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs sm:text-sm font-bold px-4 py-2 rounded-xl transition cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+                <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-1">
+                  <span className="text-[11px] font-bold text-gray-400 uppercase block">
+                    Mobile Number
                   </span>
-                  <p className="font-bold text-gray-900">{user.address}</p>
+                  <p className="font-bold text-gray-900">
+                    {user.phone || "Not provided"}
+                  </p>
+                </div>
+
+                <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-1">
+                  <span className="text-[11px] font-bold text-gray-400 uppercase block">
+                    Email Address
+                  </span>
+                  <p className="font-bold text-gray-900 truncate">
+                    {user.email || "Not provided"}
+                  </p>
+                </div>
+
+                <div className="sm:col-span-2 bg-orange-50/60 border border-orange-200/70 rounded-xl p-3.5 flex items-start gap-2.5">
+                  <MapPin className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-[11px] font-bold text-gray-500 uppercase block">
+                      Preferred Store / Delivery Area
+                    </span>
+                    <p className="font-bold text-gray-900">{user.address}</p>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             <div className="flex flex-wrap gap-3 pt-1">
               <Link
