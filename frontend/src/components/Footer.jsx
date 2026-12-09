@@ -95,11 +95,11 @@ const Footer = () => {
                   Hot Deals &amp; Offers
                 </Link>
               </li>
-              <li>
+              {/* <li>
                 <Link to="/admin" className="hover:text-orange-400 hover:underline">
                   Admin Console
                 </Link>
-              </li>
+              </li> */}
               <li className="flex items-center gap-1.5 text-gray-400 pt-1">
                 <Clock className="w-3.5 h-3.5 text-orange-400 shrink-0" />
                 <span>10:30 AM – 10:00 PM</span>
