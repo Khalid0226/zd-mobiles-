@@ -242,7 +242,7 @@ const AddProduct = () => {
 
   if (isEditMode && notFound) {
     return (
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 max-w-xl space-y-3">
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 max-w-xl mx-auto space-y-3">
         <h1 className="text-lg font-black text-gray-900">Product Not Found</h1>
         <p className="text-sm text-gray-500">
           Jo product edit karna chahte ho, woh inventory mein nahi mila.
@@ -258,7 +258,7 @@ const AddProduct = () => {
   }
 
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="space-y-5 max-w-4xl mx-auto">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
