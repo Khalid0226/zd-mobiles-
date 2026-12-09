@@ -304,7 +304,7 @@ const AddProduct = () => {
                 </p>
               </div>
               <span className="text-[11px] font-bold text-orange-600 bg-orange-50 px-2.5 py-1 rounded-full">
-                Required *
+                Required
               </span>
             </div>
 
