@@ -520,6 +520,128 @@ const fallbackGalleryPool = [
 
 const ZOOM_SCALE = 2.4;
 
+const formatSpecLabel = (key) =>
+  String(key || "")
+    .replace(/([A-Z])/g, " $1")
+    .replace(/[_-]+/g, " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+
+const getProductDescription = (product) => {
+  const customDesc = product?.description || product?.desc;
+  if (typeof customDesc === "string" && customDesc.trim()) {
+    return customDesc.trim();
+  }
+  const title = product?.title || product?.name || "This product";
+  const brand = product?.brand || "ZD Mobile";
+  const category = product?.category || "Accessories";
+  return `${title} by ${brand} is available under ${category} at ZD Mobile & Accessories, Gomtipur, Ahmedabad. Verified quality, transparent pricing, GST invoice option, and fast local pickup or delivery.`;
+};
+
+const getDetailRows = (product, effectivePrice, mrpPrice) => {
+  if (!product) return [];
+
+  const rows = [];
+  const pushRow = (label, value) => {
+    if (value === undefined || value === null || String(value).trim() === "") {
+      return;
+    }
+    if (!rows.some((r) => r.label.toLowerCase() === label.toLowerCase())) {
+      rows.push({ label, value: String(value) });
+    }
+  };
+
+  if (
+    product.specs &&
+    typeof product.specs === "object" &&
+    !Array.isArray(product.specs)
+  ) {
+    Object.entries(product.specs).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && typeof v !== "object") {
+        pushRow(formatSpecLabel(k), v);
+      }
+    });
+  }
+
+  const stockNum = Number(product.stock ?? 10);
+
+  pushRow("Product ID / SKU", product._id || product.id || "ZD-ITEM");
+  pushRow("Brand", product.brand || "ZD Mobile");
+  pushRow("Category", product.category || "Accessories");
+  pushRow("Model / Title", product.title || product.name);
+  pushRow("Color / Variant", product.color || product.variant || "Standard");
+  pushRow("RAM / Storage", product.storage || product.ram || "Standard");
+  pushRow(
+    "Connectivity / Power",
+    product.connectivity || product.wattage || product.battery || "Standard"
+  );
+  pushRow("Selling Price", `₹${effectivePrice.toLocaleString("en-IN")}`);
+  if (mrpPrice > effectivePrice) {
+    pushRow("M.R.P.", `₹${mrpPrice.toLocaleString("en-IN")}`);
+    pushRow(
+      "You Save",
+      `₹${(mrpPrice - effectivePrice).toLocaleString("en-IN")} (${Math.round(
+        ((mrpPrice - effectivePrice) / mrpPrice) * 100
+      )}%)`
+    );
+  }
+  pushRow(
+    "Availability",
+    stockNum === 0 ? "Out of Stock" : `In Stock (${stockNum} units)`
+  );
+  pushRow("Badge / Tag", product.badge || "Store Verified");
+  pushRow("Warranty", product.warranty || "Brand / Store Warranty Applicable");
+  pushRow(
+    "In The Box",
+    product.inTheBox || "1 Main Unit, Accessories & GST Invoice"
+  );
+  pushRow("Store Location", "ZD Mobile & Accessories, Gomtipur, Ahmedabad");
+
+  const skipKeys = new Set([
+    "_id",
+    "id",
+    "title",
+    "name",
+    "brand",
+    "category",
+    "price",
+    "sellingPrice",
+    "offerPrice",
+    "mrp",
+    "originalPrice",
+    "discount",
+    "stock",
+    "image",
+    "images",
+    "badge",
+    "rating",
+    "reviews",
+    "reviewCount",
+    "reviewsCount",
+    "description",
+    "desc",
+    "specs",
+    "color",
+    "variant",
+    "storage",
+    "ram",
+    "connectivity",
+    "wattage",
+    "battery",
+    "warranty",
+    "inTheBox",
+  ]);
+
+  Object.entries(product).forEach(([key, val]) => {
+    if (!skipKeys.has(key) && val !== null && val !== undefined && val !== "") {
+      if (typeof val !== "object") {
+        pushRow(formatSpecLabel(key), val);
+      }
+    }
+  });
+
+  return rows;
+};
+
 const ProductDetail = ({ onAddToCart }) => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -605,6 +727,16 @@ const ProductDetail = ({ onAddToCart }) => {
     mrpPrice && effectivePrice && mrpPrice > effectivePrice
       ? Math.round(((mrpPrice - effectivePrice) / mrpPrice) * 100)
       : product?.discount || 0;
+
+  const descriptionText = useMemo(
+    () => getProductDescription(product),
+    [product]
+  );
+
+  const detailRows = useMemo(
+    () => getDetailRows(product, effectivePrice, mrpPrice),
+    [product, effectivePrice, mrpPrice]
+  );
 
   const relatedProducts = mockProducts
     .filter(
@@ -905,8 +1037,7 @@ const ProductDetail = ({ onAddToCart }) => {
 
               {/* Description */}
               <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
-                {product.description ||
-                  "Original product available at ZD Mobile & Accessories, Gomtipur, Ahmedabad with quick store pickup and reliable local support."}
+                {descriptionText}
               </p>
 
               {/* Highlights */}
@@ -1019,6 +1150,47 @@ const ProductDetail = ({ onAddToCart }) => {
             </div>
           </div>
         </div>
+
+        {/* Product Description & Complete Specifications */}
+        <section className="mt-6 bg-white rounded-xl border border-gray-200 shadow-sm p-4 sm:p-7 space-y-6">
+          <div>
+            <h2 className="text-lg sm:text-xl font-black text-gray-900 mb-2">
+              Product Description
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+              {descriptionText}
+            </p>
+          </div>
+
+          {detailRows.length > 0 && (
+            <div className="border-t border-gray-200 pt-5">
+              <h3 className="text-base sm:text-lg font-black text-gray-900 mb-3.5">
+                Product Information &amp; Specifications
+              </h3>
+              <div className="rounded-xl border border-gray-200 overflow-hidden">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <tbody className="divide-y divide-gray-200">
+                    {detailRows.map((row, idx) => (
+                      <tr
+                        key={`${row.label}_${idx}`}
+                        className={
+                          idx % 2 === 0 ? "bg-gray-50/70" : "bg-white"
+                        }
+                      >
+                        <th className="py-2.5 px-4 font-bold text-gray-600 w-2/5 sm:w-1/3 border-r border-gray-200/80">
+                          {row.label}
+                        </th>
+                        <td className="py-2.5 px-4 font-semibold text-gray-900 break-words">
+                          {row.value}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* Related Products */}
         {relatedProducts.length > 0 && (
