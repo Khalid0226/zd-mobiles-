@@ -1,0 +1,81 @@
+import React from "react";
+import { NavLink } from "react-router-dom";
+import {
+  LayoutDashboard,
+  Package,
+  PlusCircle,
+  ShoppingBag,
+  Users,
+  X,
+} from "lucide-react";
+
+const navItems = [
+  { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
+  { to: "/admin/products", label: "Products", icon: Package, end: true },
+  { to: "/admin/products/add", label: "Add Product", icon: PlusCircle },
+  { to: "/admin/orders", label: "Orders", icon: ShoppingBag },
+  { to: "/admin/customers", label: "Customers", icon: Users },
+];
+
+const AdminSidebar = ({ isOpen, onClose }) => {
+  return (
+    <>
+      {isOpen && (
+        <div
+          onClick={onClose}
+          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+        />
+      )}
+
+      <aside
+        className={`fixed top-16 lg:top-16 left-0 bottom-0 z-30 w-64 bg-[#1f2937] text-gray-200 border-r border-gray-800 flex flex-col justify-between transition-transform duration-200 ${
+          isOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+        }`}
+      >
+        <div className="p-4 overflow-y-auto">
+          <div className="flex items-center justify-between lg:hidden mb-4 pb-3 border-b border-gray-700">
+            <span className="text-xs font-bold uppercase tracking-wider text-orange-400">
+              Admin Menu
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg hover:bg-gray-700 cursor-pointer"
+              aria-label="Close sidebar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <nav className="space-y-1.5">
+            {navItems.map(({ to, label, icon: Icon, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                onClick={onClose}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-bold transition ${
+                    isActive
+                      ? "bg-orange-500 text-white shadow"
+                      : "text-gray-300 hover:bg-gray-800 hover:text-white"
+                  }`
+                }
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{label}</span>
+              </NavLink>
+            ))}
+          </nav>
+        </div>
+
+        <div className="p-4 border-t border-gray-800 text-xs text-gray-400">
+          <p className="font-bold text-gray-200">ZD Mobile &amp; Accessories</p>
+          <p className="mt-0.5">Gomtipur, Ahmedabad</p>
+        </div>
+      </aside>
+    </>
+  );
+};
+
+export default AdminSidebar;

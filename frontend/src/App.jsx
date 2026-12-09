@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from "react";
-import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
+import {
+  BrowserRouter as Router,
+  Routes,
+  Route,
+  useLocation,
+} from "react-router-dom";
 import Navbar from "./components/Navbar";
 import Home from "./pages/Home";
 import Shop from "./pages/Shop";
@@ -11,7 +16,17 @@ import Account from "./pages/Account";
 import Register from "./pages/auth/Register";
 import Footer from "./components/Footer";
 
-function App() {
+import AdminLayout from "./pages/admin/components/AdminLayout";
+import AdminDashboard from "./pages/admin/pages/Dashboard";
+import AdminProducts from "./pages/admin/pages/Products";
+import AdminAddProduct from "./pages/admin/pages/AddProduct";
+import AdminOrders from "./pages/admin/pages/Orders";
+import AdminCustomers from "./pages/admin/pages/Customers";
+
+const AppContent = () => {
+  const { pathname } = useLocation();
+  const isAdminRoute = pathname.startsWith("/admin");
+
   const [cart, setCart] = useState(() => {
     try {
       const saved = localStorage.getItem("zd_cart");
@@ -121,76 +136,89 @@ function App() {
 
   const totalCartItems = cart.reduce((acc, item) => acc + item.qty, 0);
 
+  if (isAdminRoute) {
+    return (
+      <Routes>
+        <Route path="/admin" element={<AdminLayout />}>
+          <Route index element={<AdminDashboard />} />
+          <Route path="products" element={<AdminProducts />} />
+          <Route path="products/add" element={<AdminAddProduct />} />
+          <Route path="products/edit/:id" element={<AdminAddProduct />} />
+          <Route path="orders" element={<AdminOrders />} />
+          <Route path="customers" element={<AdminCustomers />} />
+        </Route>
+      </Routes>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex flex-col">
+      <Navbar cartCount={totalCartItems} user={user} />
+      <main className="flex-1">
+        <Routes>
+          <Route path="/" element={<Home onAddToCart={handleAddToCart} />} />
+          <Route
+            path="/shop"
+            element={<Shop onAddToCart={handleAddToCart} />}
+          />
+          <Route
+            path="/product/:id"
+            element={<ProductDetail onAddToCart={handleAddToCart} />}
+          />
+          <Route
+            path="/cart"
+            element={
+              <Cart
+                cart={cart}
+                onAddToCart={handleAddToCart}
+                onUpdateQty={handleUpdateQty}
+                onRemoveItem={handleRemoveItem}
+                onClearCart={handleClearCart}
+                onPlaceOrder={handlePlaceOrder}
+              />
+            }
+          />
+          <Route
+            path="/orders"
+            element={<Orders orders={orders} onReorder={handleReorder} />}
+          />
+          <Route
+            path="/login"
+            element={
+              <Login
+                user={user}
+                onAuthSuccess={handleAuthSuccess}
+                onLogout={handleLogout}
+              />
+            }
+          />
+          <Route
+            path="/account"
+            element={
+              <Account
+                user={user}
+                orders={orders}
+                cartCount={totalCartItems}
+                onAuthSuccess={handleAuthSuccess}
+                onLogout={handleLogout}
+              />
+            }
+          />
+          <Route
+            path="/register"
+            element={<Register onAuthSuccess={handleAuthSuccess} />}
+          />
+        </Routes>
+      </main>
+      <Footer />
+    </div>
+  );
+};
+
+function App() {
   return (
     <Router>
-      <div className="min-h-screen bg-gray-100 flex flex-col">
-        <Navbar cartCount={totalCartItems} user={user} />
-        <main className="flex-1">
-          <Routes>
-            <Route
-              path="/"
-              element={<Home onAddToCart={handleAddToCart} />}
-            />
-            <Route
-              path="/shop"
-              element={<Shop onAddToCart={handleAddToCart} />}
-            />
-            <Route
-              path="/product/:id"
-              element={<ProductDetail onAddToCart={handleAddToCart} />}
-            />
-            <Route
-              path="/cart"
-              element={
-                <Cart
-                  cart={cart}
-                  onAddToCart={handleAddToCart}
-                  onUpdateQty={handleUpdateQty}
-                  onRemoveItem={handleRemoveItem}
-                  onClearCart={handleClearCart}
-                  onPlaceOrder={handlePlaceOrder}
-                />
-              }
-            />
-            <Route
-              path="/orders"
-              element={
-                <Orders
-                  orders={orders}
-                  onReorder={handleReorder}
-                />
-              }
-            />
-            <Route
-              path="/login"
-              element={
-                <Login
-                  user={user}
-                  onAuthSuccess={handleAuthSuccess}
-                  onLogout={handleLogout}
-                />
-              }
-            />
-            <Route
-              path="/account"
-              element={
-                <Account
-                  user={user}
-                  orders={orders}
-                  cartCount={totalCartItems}
-                  onAuthSuccess={handleAuthSuccess}
-                  onLogout={handleLogout}
-                />
-              }
-            />
-            <Route
-              path="/register"
-              element={<Register onAuthSuccess={handleAuthSuccess} />}
-            />
-          </Routes>
-        </main>
-        <Footer />
-      </div>
+      <AppContent />
     </Router>
   );
 }
