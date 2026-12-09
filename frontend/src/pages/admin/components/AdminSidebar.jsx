@@ -1,23 +1,58 @@
 import React from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
   Package,
   PlusCircle,
+  Pencil,
   ShoppingBag,
   Users,
   X,
 } from "lucide-react";
 
-const navItems = [
-  { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/admin/products", label: "Products", icon: Package, end: true },
-  { to: "/admin/products/add", label: "Add Product", icon: PlusCircle },
-  { to: "/admin/orders", label: "Orders", icon: ShoppingBag },
-  { to: "/admin/customers", label: "Customers", icon: Users },
-];
-
 const AdminSidebar = ({ isOpen, onClose }) => {
+  const { pathname } = useLocation();
+  const isEditProductRoute = pathname.startsWith("/admin/products/edit");
+
+  const navItems = [
+    {
+      to: "/admin",
+      label: "Dashboard",
+      icon: LayoutDashboard,
+      end: true,
+      isActiveCustom: false,
+    },
+    {
+      to: "/admin/products",
+      label: "Products",
+      icon: Package,
+      end: true,
+      isActiveCustom: false,
+    },
+    {
+      to: isEditProductRoute ? pathname : "/admin/products/add",
+      label: isEditProductRoute ? "Edit Product" : "Add Product",
+      icon: isEditProductRoute ? Pencil : PlusCircle,
+      end: false,
+      isActiveCustom:
+        pathname.startsWith("/admin/products/add") || isEditProductRoute,
+    },
+    {
+      to: "/admin/orders",
+      label: "Orders",
+      icon: ShoppingBag,
+      end: false,
+      isActiveCustom: false,
+    },
+    {
+      to: "/admin/customers",
+      label: "Customers",
+      icon: Users,
+      end: false,
+      isActiveCustom: false,
+    },
+  ];
+
   return (
     <>
       {isOpen && (
@@ -48,19 +83,20 @@ const AdminSidebar = ({ isOpen, onClose }) => {
           </div>
 
           <nav className="space-y-1.5">
-            {navItems.map(({ to, label, icon: Icon, end }) => (
+            {navItems.map(({ to, label, icon: Icon, end, isActiveCustom }) => (
               <NavLink
-                key={to}
+                key={label}
                 to={to}
                 end={end}
                 onClick={onClose}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-bold transition ${
-                    isActive
+                className={({ isActive }) => {
+                  const active = isActiveCustom ? true : isActive;
+                  return `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-bold transition ${
+                    active
                       ? "bg-orange-500 text-white shadow"
                       : "text-gray-300 hover:bg-gray-800 hover:text-white"
-                  }`
-                }
+                  }`;
+                }}
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{label}</span>

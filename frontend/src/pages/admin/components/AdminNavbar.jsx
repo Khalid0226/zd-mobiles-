@@ -31,24 +31,24 @@ const AdminNavbar = ({ onToggleSidebar }) => {
   const totalAlerts = lowStockCount + pendingOrdersCount;
 
   return (
-    <header className="sticky top-0 z-30 bg-[#131921] text-white border-b border-gray-800 px-4 sm:px-6 h-16 flex items-center justify-between">
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-30 bg-[#131921] text-white border-b border-gray-800 pl-0 pr-3 sm:px-6 h-16 flex items-center justify-between">
+      <div className="flex items-center gap-2 sm:gap-3">
         <button
           type="button"
           onClick={onToggleSidebar}
-          className="lg:hidden p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+          className="hidden sm:inline-flex lg:hidden p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
           aria-label="Toggle sidebar"
         >
           <Menu className="w-5 h-5" />
         </button>
 
-        <Link to="/admin" className="flex items-center gap-2.5">
+        <Link to="/admin" className="flex items-center gap-2 sm:gap-2.5">
           {!logoError ? (
             <img
               src="/zd-logo.jpeg"
               alt="ZD Mobile & Accessories Logo"
               onError={() => setLogoError(true)}
-             className="h-9 sm:h-10 w-auto rounded-md object-contain bg-orange-500"
+              className="h-9 sm:h-10 w-auto rounded-md object-contain bg-orange-500"
             />
           ) : (
             <div className="w-9 h-9 rounded-lg bg-orange-500 flex items-center justify-center font-black text-white text-xs shrink-0">
@@ -66,7 +66,7 @@ const AdminNavbar = ({ onToggleSidebar }) => {
         </Link>
       </div>
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2 sm:gap-2.5">
         <div className="relative">
           <button
             type="button"
@@ -148,9 +148,20 @@ const AdminNavbar = ({ onToggleSidebar }) => {
           )}
         </div>
 
+        {/* Phone view: 3-line menu icon */}
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          className="sm:hidden p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+          aria-label="Open menu"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
+        {/* Tablet/Desktop view: Storefront button */}
         <Link
           to="/"
-          className="inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg transition"
+          className="hidden sm:inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg transition"
         >
           <Store className="w-4 h-4" />
           <span>Storefront</span>
