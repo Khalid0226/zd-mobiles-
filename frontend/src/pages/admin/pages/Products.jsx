@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   Plus,
@@ -15,7 +15,6 @@ import {
   ShieldCheck,
   Truck,
   CheckCircle2,
-  Code2,
 } from "lucide-react";
 import { mockProducts } from "../../../data/mockProducts";
 import {
@@ -76,6 +75,17 @@ const getGalleryImages = (item) => {
   return merged.slice(0, 6);
 };
 
+const getProductDescription = (item) => {
+  const customDesc = item?.description || item?.desc;
+  if (typeof customDesc === "string" && customDesc.trim()) {
+    return customDesc.trim();
+  }
+  const title = item?.title || item?.name || "This product";
+  const brand = item?.brand || "ZD Store";
+  const category = item?.category || "Mobile & Accessories";
+  return `${title} by ${brand} is listed under ${category} at ZD Mobile & Accessories, Gomtipur, Ahmedabad. Built for daily reliability with genuine quality checking, transparent pricing, and fast store pickup or local delivery.`;
+};
+
 const getHighlightsList = (item) => {
   if (Array.isArray(item?.highlights) && item.highlights.length > 0) {
     return item.highlights.map(String);
@@ -91,13 +101,12 @@ const getHighlightsList = (item) => {
     `Category: ${category}${item?.brand ? ` | Brand: ${item.brand}` : ""}`,
   ];
 
-  if (typeof item?.description === "string" && item.description.trim()) {
-    const sentences = item.description
-      .split(/[.\n]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 12);
-    list.push(...sentences.slice(0, 3));
-  }
+  const descText = getProductDescription(item);
+  const sentences = descText
+    .split(/[.\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 12);
+  list.push(...sentences.slice(0, 2));
 
   list.push("Same-day store pickup available at Gomtipur, Ahmedabad");
   return list.slice(0, 5);
@@ -137,10 +146,10 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
   pushRow("Category", item?.category || "General");
   pushRow("Model / Title", item?.title || item?.name);
   pushRow("Color / Variant", item?.color || item?.variant || "Standard");
-  pushRow("RAM / Storage", item?.storage || item?.ram);
+  pushRow("RAM / Storage", item?.storage || item?.ram || "Standard");
   pushRow(
     "Connectivity / Power",
-    item?.connectivity || item?.wattage || item?.battery
+    item?.connectivity || item?.wattage || item?.battery || "Standard"
   );
   pushRow("Selling Price", `₹${priceVal.toLocaleString("en-IN")}`);
   if (mrpVal > priceVal) {
@@ -215,8 +224,11 @@ const Products = () => {
   const [productCategoryFilter, setProductCategoryFilter] = useState("All");
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
-  const [showRawJson, setShowRawJson] = useState(false);
   const [toast, setToast] = useState("");
+
+  const touchStartX = useRef(null);
+  const touchStartY = useRef(null);
+  const touchDeltaX = useRef(0);
 
   useEffect(() => {
     saveStoredProducts(products);
@@ -229,7 +241,6 @@ const Products = () => {
 
   const openDetailModal = (item, itemId) => {
     setActiveImageIdx(0);
-    setShowRawJson(false);
     setSelectedProduct({ ...item, _resolvedId: itemId });
   };
 
@@ -282,6 +293,11 @@ const Products = () => {
 
   const mainImage = gallery[activeImageIdx] || gallery[0] || "";
 
+  const descriptionText = useMemo(
+    () => (selectedProduct ? getProductDescription(selectedProduct) : ""),
+    [selectedProduct]
+  );
+
   const highlights = useMemo(
     () => (selectedProduct ? getHighlightsList(selectedProduct) : []),
     [selectedProduct]
@@ -300,6 +316,54 @@ const Products = () => {
         : [],
     [selectedProduct, selectedPrice, selectedMrp, selectedStock]
   );
+
+  const handlePrevImage = () => {
+    if (gallery.length <= 1) return;
+    setActiveImageIdx((prev) => (prev === 0 ? gallery.length - 1 : prev - 1));
+  };
+
+  const handleNextImage = () => {
+    if (gallery.length <= 1) return;
+    setActiveImageIdx((prev) => (prev === gallery.length - 1 ? 0 : prev + 1));
+  };
+
+  const handleTouchStart = (e) => {
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    touchStartX.current = touch.clientX;
+    touchStartY.current = touch.clientY;
+    touchDeltaX.current = 0;
+  };
+
+  const handleTouchMove = (e) => {
+    const touch = e.touches?.[0];
+    if (!touch || touchStartX.current === null) return;
+    touchDeltaX.current = touch.clientX - touchStartX.current;
+  };
+
+  const handleTouchEnd = (e) => {
+    if (touchStartX.current === null) return;
+    const touch = e.changedTouches?.[0];
+    const deltaX = touch
+      ? touch.clientX - touchStartX.current
+      : touchDeltaX.current;
+    const deltaY = touch
+      ? Math.abs(touch.clientY - (touchStartY.current ?? touch.clientY))
+      : 0;
+
+    const swipeThreshold = 40;
+    if (Math.abs(deltaX) > swipeThreshold && Math.abs(deltaX) > deltaY) {
+      if (deltaX < 0) {
+        handleNextImage();
+      } else {
+        handlePrevImage();
+      }
+    }
+
+    touchStartX.current = null;
+    touchStartY.current = null;
+    touchDeltaX.current = 0;
+  };
 
   return (
     <div className="space-y-4">
@@ -452,7 +516,7 @@ const Products = () => {
         </div>
       </div>
 
-      {/* Amazon-Style Full Product Detail Modal */}
+      {/* Product Detail Modal */}
       {selectedProduct && (
         <div
           onClick={() => setSelectedProduct(null)}
@@ -462,274 +526,247 @@ const Products = () => {
             onClick={(e) => e.stopPropagation()}
             className="bg-white w-full max-w-4xl rounded-2xl border border-gray-200 shadow-2xl overflow-hidden my-auto"
           >
-            {/* Top Bar */}
-            <div className="flex items-center justify-between px-5 py-3 border-b border-gray-200 bg-slate-900 text-white">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider bg-orange-500 text-white px-2.5 py-0.5 rounded-full">
-                  ZD Catalog Detail
-                </span>
-                <span className="text-xs text-slate-300 truncate">
-                  {selectedProduct.category} &rsaquo;{" "}
-                  {selectedProduct.brand || "ZD Store"} &rsaquo;{" "}
-                  <strong className="text-white">
-                    {selectedProduct._resolvedId}
-                  </strong>
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowRawJson((prev) => !prev)}
-                  className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition cursor-pointer"
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  {showRawJson ? "Specs View" : "Raw JSON"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedProduct(null)}
-                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
-                  aria-label="Close modal"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+            {/* Clean Top Bar */}
+            <div className="flex items-center justify-end px-4 py-2.5 border-b border-gray-200 bg-white">
+              <button
+                type="button"
+                onClick={() => setSelectedProduct(null)}
+                className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-100 transition cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             {/* Scrollable Detail Content */}
             <div className="p-5 sm:p-6 max-h-[80vh] overflow-y-auto space-y-6">
-              {showRawJson ? (
-                <div className="bg-slate-950 text-emerald-300 rounded-xl p-4 text-xs font-mono overflow-x-auto border border-slate-800">
-                  <pre>{JSON.stringify(selectedProduct, null, 2)}</pre>
-                </div>
-              ) : (
-                <>
-                  {/* Top Section: Gallery + Buy/Overview Column */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    {/* Left: Main Image + 6 Demo/Product Thumbnails */}
-                    <div className="lg:col-span-5 space-y-3">
-                      <div className="aspect-square w-full rounded-xl bg-gray-50 border border-gray-200 overflow-hidden flex items-center justify-center p-2">
-                        <img
-                          src={mainImage}
-                          alt={
-                            selectedProduct.title ||
-                            selectedProduct.name ||
-                            "Product"
-                          }
-                          className="w-full h-full object-contain rounded-lg"
-                        />
-                      </div>
+              {/* Top Section: Gallery + Buy/Overview Column */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left: Swipeable Main Image + 6 Demo/Product Thumbnails */}
+                <div className="lg:col-span-5 space-y-3">
+                  <div
+                    onTouchStart={handleTouchStart}
+                    onTouchMove={handleTouchMove}
+                    onTouchEnd={handleTouchEnd}
+                    className="aspect-square w-full rounded-xl bg-gray-50 border border-gray-200 overflow-hidden flex items-center justify-center p-2 select-none touch-pan-y"
+                  >
+                    <img
+                      src={mainImage}
+                      alt={
+                        selectedProduct.title ||
+                        selectedProduct.name ||
+                        "Product"
+                      }
+                      draggable={false}
+                      className="w-full h-full object-contain rounded-lg pointer-events-none"
+                    />
+                  </div>
 
-                      {gallery.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px] font-bold text-gray-500">
-                            <span>Gallery ({gallery.length} images)</span>
-                            <span>
-                              {activeImageIdx + 1} / {gallery.length}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                            {gallery.map((imgUrl, i) => (
-                              <button
-                                key={`${imgUrl}_${i}`}
-                                type="button"
-                                onClick={() => setActiveImageIdx(i)}
-                                className={`w-14 h-14 rounded-lg border-2 overflow-hidden shrink-0 cursor-pointer transition ${
-                                  activeImageIdx === i
-                                    ? "border-orange-500 ring-2 ring-orange-200"
-                                    : "border-gray-200 opacity-75 hover:opacity-100"
-                                }`}
-                              >
-                                <img
-                                  src={imgUrl}
-                                  alt={`Thumb ${i + 1}`}
-                                  className="w-full h-full object-cover"
-                                />
-                              </button>
-                            ))}
-                          </div>
-                        </div>
+                  {gallery.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-gray-500">
+                        <span>Gallery ({gallery.length} images)</span>
+                        <span>
+                          {activeImageIdx + 1} / {gallery.length}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {gallery.map((imgUrl, i) => (
+                          <button
+                            key={`${imgUrl}_${i}`}
+                            type="button"
+                            onClick={() => setActiveImageIdx(i)}
+                            className={`w-14 h-14 rounded-lg border-2 overflow-hidden shrink-0 cursor-pointer transition ${
+                              activeImageIdx === i
+                                ? "border-orange-500 ring-2 ring-orange-200"
+                                : "border-gray-200 opacity-75 hover:opacity-100"
+                            }`}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt={`Thumb ${i + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: Title, Rating, Price, Highlights, Service Badges */}
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedProduct.brand && (
+                        <span className="text-xs font-black uppercase tracking-wider text-orange-600 hover:underline">
+                          Brand: {selectedProduct.brand}
+                        </span>
+                      )}
+                      {selectedProduct.category && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                          <Layers className="w-3 h-3" />
+                          {selectedProduct.category}
+                        </span>
+                      )}
+                      {selectedProduct.badge && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                          <Tag className="w-3 h-3" />
+                          {selectedProduct.badge}
+                        </span>
                       )}
                     </div>
 
-                    {/* Right: Title, Rating, Price, Highlights, Service Badges */}
-                    <div className="lg:col-span-7 space-y-4">
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {selectedProduct.brand && (
-                            <span className="text-xs font-black uppercase tracking-wider text-orange-600 hover:underline">
-                              Brand: {selectedProduct.brand}
-                            </span>
-                          )}
-                          {selectedProduct.category && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                              <Layers className="w-3 h-3" />
-                              {selectedProduct.category}
-                            </span>
-                          )}
-                          {selectedProduct.badge && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
-                              <Tag className="w-3 h-3" />
-                              {selectedProduct.badge}
-                            </span>
-                          )}
-                        </div>
+                    <h3 className="text-lg sm:text-xl font-black text-gray-900 leading-snug">
+                      {selectedProduct.title || selectedProduct.name}
+                    </h3>
 
-                        <h3 className="text-lg sm:text-xl font-black text-gray-900 leading-snug">
-                          {selectedProduct.title || selectedProduct.name}
-                        </h3>
-
-                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-md">
-                            <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                            {selectedProduct.rating ?? "4.5"} out of 5
-                          </span>
-                          <span className="text-xs font-semibold text-sky-700">
-                            {(selectedProduct.reviews ?? 24).toLocaleString(
-                              "en-IN"
-                            )}{" "}
-                            ratings &amp; reviews
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Price & Stock Block */}
-                      <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-2">
-                        <div className="flex flex-wrap items-baseline gap-2.5">
-                          {discountPct > 0 && (
-                            <span className="text-lg font-extrabold text-rose-600">
-                              -{discountPct}%
-                            </span>
-                          )}
-                          <span className="inline-flex items-center text-2xl font-black text-gray-900">
-                            <IndianRupee className="w-5 h-5 mr-0.5" />
-                            {selectedPrice.toLocaleString("en-IN")}
-                          </span>
-                          {selectedMrp > selectedPrice && (
-                            <span className="text-xs text-gray-500 font-medium">
-                              M.R.P.:{" "}
-                              <span className="line-through">
-                                ₹{selectedMrp.toLocaleString("en-IN")}
-                              </span>
-                            </span>
-                          )}
-                        </div>
-
-                        <p className="text-[11px] text-gray-500 font-medium">
-                          Inclusive of all taxes &bull; Sold &amp; managed by{" "}
-                          <strong className="text-gray-700">
-                            ZD Mobile &amp; Accessories
-                          </strong>
-                        </p>
-
-                        <div className="pt-1">
-                          <span
-                            className={`text-sm font-extrabold ${
-                              selectedStock === 0
-                                ? "text-red-600"
-                                : selectedStock <= 3
-                                ? "text-amber-600"
-                                : "text-emerald-700"
-                            }`}
-                          >
-                            {selectedStock === 0
-                              ? "Currently Unavailable / Out of Stock"
-                              : selectedStock <= 3
-                              ? `Only ${selectedStock} left in stock — Order / Restock soon`
-                              : `In Stock (${selectedStock} units ready)`}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Service / Trust Strip */}
-                      <div className="grid grid-cols-3 gap-2 text-center">
-                        <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
-                          <Truck className="w-4 h-4 mx-auto text-orange-600 mb-1" />
-                          <p className="text-[11px] font-bold text-gray-800">
-                            Local &amp; Store Pickup
-                          </p>
-                          <p className="text-[10px] text-gray-400">
-                            Gomtipur, Ahmedabad
-                          </p>
-                        </div>
-                        <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
-                          <ShieldCheck className="w-4 h-4 mx-auto text-emerald-600 mb-1" />
-                          <p className="text-[11px] font-bold text-gray-800">
-                            100% Genuine
-                          </p>
-                          <p className="text-[10px] text-gray-400">
-                            Verified catalog item
-                          </p>
-                        </div>
-                        <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
-                          <CheckCircle2 className="w-4 h-4 mx-auto text-blue-600 mb-1" />
-                          <p className="text-[11px] font-bold text-gray-800">
-                            Easy Billing
-                          </p>
-                          <p className="text-[10px] text-gray-400">
-                            GST / Store receipt
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* About This Item / Highlights */}
-                      <div>
-                        <h4 className="text-xs font-black uppercase tracking-wider text-gray-800 mb-2">
-                          About this item
-                        </h4>
-                        <ul className="space-y-1.5 text-xs sm:text-sm text-gray-700 list-disc pl-4">
-                          {highlights.map((pt, i) => (
-                            <li key={i} className="leading-relaxed">
-                              {pt}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                      <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-md">
+                        <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                        {selectedProduct.rating ?? "4.5"} out of 5
+                      </span>
+                      <span className="text-xs font-semibold text-sky-700">
+                        {(selectedProduct.reviews ?? 24).toLocaleString(
+                          "en-IN"
+                        )}{" "}
+                        ratings &amp; reviews
+                      </span>
                     </div>
                   </div>
 
-                  {/* Full Description */}
-                  {(selectedProduct.description || selectedProduct.desc) && (
-                    <div className="border-t border-gray-200 pt-4">
-                      <h4 className="text-sm font-black text-gray-900 mb-1.5">
-                        Product Description
-                      </h4>
-                      <p className="text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
-                        {selectedProduct.description || selectedProduct.desc}
+                  {/* Price & Stock Block */}
+                  <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-2">
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                      {discountPct > 0 && (
+                        <span className="text-lg font-extrabold text-rose-600">
+                          -{discountPct}%
+                        </span>
+                      )}
+                      <span className="inline-flex items-center text-2xl font-black text-gray-900">
+                        <IndianRupee className="w-5 h-5 mr-0.5" />
+                        {selectedPrice.toLocaleString("en-IN")}
+                      </span>
+                      {selectedMrp > selectedPrice && (
+                        <span className="text-xs text-gray-500 font-medium">
+                          M.R.P.:{" "}
+                          <span className="line-through">
+                            ₹{selectedMrp.toLocaleString("en-IN")}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-gray-500 font-medium">
+                      Inclusive of all taxes &bull; Sold &amp; managed by{" "}
+                      <strong className="text-gray-700">
+                        ZD Mobile &amp; Accessories
+                      </strong>
+                    </p>
+
+                    <div className="pt-1">
+                      <span
+                        className={`text-sm font-extrabold ${
+                          selectedStock === 0
+                            ? "text-red-600"
+                            : selectedStock <= 3
+                            ? "text-amber-600"
+                            : "text-emerald-700"
+                        }`}
+                      >
+                        {selectedStock === 0
+                          ? "Currently Unavailable / Out of Stock"
+                          : selectedStock <= 3
+                          ? `Only ${selectedStock} left in stock — Order / Restock soon`
+                          : `In Stock (${selectedStock} units ready)`}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Service / Trust Strip */}
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
+                      <Truck className="w-4 h-4 mx-auto text-orange-600 mb-1" />
+                      <p className="text-[11px] font-bold text-gray-800">
+                        Local &amp; Store Pickup
+                      </p>
+                      <p className="text-[10px] text-gray-400">
+                        Gomtipur, Ahmedabad
                       </p>
                     </div>
-                  )}
-
-                  {/* Technical & Product Details Table */}
-                  <div className="border-t border-gray-200 pt-4">
-                    <h4 className="text-sm font-black text-gray-900 mb-3">
-                      Product Information &amp; Specifications
-                    </h4>
-                    <div className="rounded-xl border border-gray-200 overflow-hidden">
-                      <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                        <tbody className="divide-y divide-gray-200">
-                          {specRows.map((row, rIdx) => (
-                            <tr
-                              key={`${row.label}_${rIdx}`}
-                              className={
-                                rIdx % 2 === 0 ? "bg-gray-50/70" : "bg-white"
-                              }
-                            >
-                              <th className="py-2.5 px-4 font-bold text-gray-600 w-2/5 sm:w-1/3 border-r border-gray-200/80">
-                                {row.label}
-                              </th>
-                              <td className="py-2.5 px-4 font-semibold text-gray-900 break-words">
-                                {row.value}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
+                      <ShieldCheck className="w-4 h-4 mx-auto text-emerald-600 mb-1" />
+                      <p className="text-[11px] font-bold text-gray-800">
+                        100% Genuine
+                      </p>
+                      <p className="text-[10px] text-gray-400">
+                        Verified catalog item
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
+                      <CheckCircle2 className="w-4 h-4 mx-auto text-blue-600 mb-1" />
+                      <p className="text-[11px] font-bold text-gray-800">
+                        Easy Billing
+                      </p>
+                      <p className="text-[10px] text-gray-400">
+                        GST / Store receipt
+                      </p>
                     </div>
                   </div>
-                </>
-              )}
+
+                  {/* About This Item / Highlights */}
+                  <div>
+                    <h4 className="text-xs font-black uppercase tracking-wider text-gray-800 mb-2">
+                      About this item
+                    </h4>
+                    <ul className="space-y-1.5 text-xs sm:text-sm text-gray-700 list-disc pl-4">
+                      {highlights.map((pt, i) => (
+                        <li key={i} className="leading-relaxed">
+                          {pt}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
+              {/* Full Description */}
+              <div className="border-t border-gray-200 pt-4">
+                <h4 className="text-sm font-black text-gray-900 mb-1.5">
+                  Product Description
+                </h4>
+                <p className="text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                  {descriptionText}
+                </p>
+              </div>
+
+              {/* Technical & Product Details Table */}
+              <div className="border-t border-gray-200 pt-4">
+                <h4 className="text-sm font-black text-gray-900 mb-3">
+                  Product Information &amp; Specifications
+                </h4>
+                <div className="rounded-xl border border-gray-200 overflow-hidden">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <tbody className="divide-y divide-gray-200">
+                      {specRows.map((row, rIdx) => (
+                        <tr
+                          key={`${row.label}_${rIdx}`}
+                          className={
+                            rIdx % 2 === 0 ? "bg-gray-50/70" : "bg-white"
+                          }
+                        >
+                          <th className="py-2.5 px-4 font-bold text-gray-600 w-2/5 sm:w-1/3 border-r border-gray-200/80">
+                            {row.label}
+                          </th>
+                          <td className="py-2.5 px-4 font-semibold text-gray-900 break-words">
+                            {row.value}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
 
             {/* Bottom Action Bar */}
