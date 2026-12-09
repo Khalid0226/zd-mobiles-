@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   Search,
   ShoppingCart,
@@ -22,6 +22,57 @@ const Navbar = ({ cartCount = 0, user = null }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
+  const [isMarqueePaused, setIsMarqueePaused] = useState(false);
+
+  const mobileMarqueeRef = useRef(null);
+  const resumeTimerRef = useRef(null);
+
+  const pauseMarqueeTemporarily = (delay = 2500) => {
+    setIsMarqueePaused(true);
+    if (resumeTimerRef.current) {
+      clearTimeout(resumeTimerRef.current);
+    }
+    if (delay > 0) {
+      resumeTimerRef.current = setTimeout(() => {
+        setIsMarqueePaused(false);
+      }, delay);
+    }
+  };
+
+  useEffect(() => {
+    const el = mobileMarqueeRef.current;
+    if (!el) return;
+
+    let rafId;
+    let lastTime = performance.now();
+
+    const step = (now) => {
+      const dt = now - lastTime;
+      lastTime = now;
+
+      if (!isMarqueePaused) {
+        el.scrollLeft += dt * 0.035;
+
+        const halfWidth = el.scrollWidth / 2;
+        if (halfWidth > 0 && el.scrollLeft >= halfWidth) {
+          el.scrollLeft -= halfWidth;
+        }
+      }
+
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [isMarqueePaused]);
+
+  useEffect(() => {
+    return () => {
+      if (resumeTimerRef.current) {
+        clearTimeout(resumeTimerRef.current);
+      }
+    };
+  }, []);
 
   const categories = [
     "All",
@@ -61,7 +112,8 @@ const Navbar = ({ cartCount = 0, user = null }) => {
     (activeCategory === "covers & cases" || activeCategory.includes("cover"));
   const isChargersActive =
     isShopPage &&
-    (activeCategory === "chargers & cables" || activeCategory.includes("charger"));
+    (activeCategory === "chargers & cables" ||
+      activeCategory.includes("charger"));
   const isAudioActive =
     isShopPage &&
     (activeCategory === "earbuds & audio" ||
@@ -244,9 +296,17 @@ const Navbar = ({ cartCount = 0, user = null }) => {
         {/* SUB-NAVBAR */}
         <div className="bg-[#232F3E] text-white text-xs sm:text-sm px-0 md:px-3 lg:px-6 py-2 overflow-hidden">
           <div className="max-w-[1440px] mx-auto flex items-center gap-4">
-            {/* Mobile: Right-to-Left Continuous Loop */}
-            <div className="flex-1 overflow-hidden md:hidden">
-              <div className="zd-subnav-marquee items-center">
+            {/* Mobile: Swipeable + Right-to-Left Loop + Hover/Click Pause */}
+            <div
+              ref={mobileMarqueeRef}
+              className="flex-1 overflow-x-auto no-scrollbar md:hidden"
+              onMouseEnter={() => pauseMarqueeTemporarily(0)}
+              onMouseLeave={() => setIsMarqueePaused(false)}
+              onTouchStart={() => pauseMarqueeTemporarily(0)}
+              onTouchEnd={() => pauseMarqueeTemporarily(2500)}
+              onClick={() => pauseMarqueeTemporarily(2500)}
+            >
+              <div className="flex items-center w-max">
                 {[...subNavLinks, ...subNavLinks].map((item, idx) => (
                   <Link
                     key={`${item.label}-${idx}`}
@@ -425,7 +485,9 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             onClick={() => setMobileMenuOpen(false)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
               !mobileMenuOpen &&
-              (currentPath === "/login" || currentPath === "/account" || currentPath === "/register")
+              (currentPath === "/login" ||
+                currentPath === "/account" ||
+                currentPath === "/register")
                 ? "text-orange-400"
                 : "text-gray-200 hover:text-orange-400"
             }`}
