@@ -27,16 +27,25 @@ const Navbar = ({ cartCount = 0, user = null }) => {
   const mobileMarqueeRef = useRef(null);
   const resumeTimerRef = useRef(null);
 
-  const pauseMarqueeTemporarily = (delay = 2500) => {
+  const pauseMarquee = (resumeAfterMs = 0) => {
     setIsMarqueePaused(true);
     if (resumeTimerRef.current) {
       clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
     }
-    if (delay > 0) {
+    if (resumeAfterMs > 0) {
       resumeTimerRef.current = setTimeout(() => {
         setIsMarqueePaused(false);
-      }, delay);
+      }, resumeAfterMs);
     }
+  };
+
+  const resumeMarquee = () => {
+    if (resumeTimerRef.current) {
+      clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+    setIsMarqueePaused(false);
   };
 
   useEffect(() => {
@@ -51,8 +60,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
       lastTime = now;
 
       if (!isMarqueePaused) {
-        el.scrollLeft += dt * 0.035;
-
+        el.scrollLeft += dt * 0.04;
         const halfWidth = el.scrollWidth / 2;
         if (halfWidth > 0 && el.scrollLeft >= halfWidth) {
           el.scrollLeft -= halfWidth;
@@ -296,15 +304,16 @@ const Navbar = ({ cartCount = 0, user = null }) => {
         {/* SUB-NAVBAR */}
         <div className="bg-[#232F3E] text-white text-xs sm:text-sm px-0 md:px-3 lg:px-6 py-2 overflow-hidden">
           <div className="max-w-[1440px] mx-auto flex items-center gap-4">
-            {/* Mobile: Swipeable + Right-to-Left Loop + Hover/Click Pause */}
+            {/* Mobile: Seamless Round Loop + Swipe + Hover/Click Pause */}
             <div
               ref={mobileMarqueeRef}
               className="flex-1 overflow-x-auto no-scrollbar md:hidden"
-              onMouseEnter={() => pauseMarqueeTemporarily(0)}
-              onMouseLeave={() => setIsMarqueePaused(false)}
-              onTouchStart={() => pauseMarqueeTemporarily(0)}
-              onTouchEnd={() => pauseMarqueeTemporarily(2500)}
-              onClick={() => pauseMarqueeTemporarily(2500)}
+              onMouseEnter={() => pauseMarquee(0)}
+              onMouseLeave={resumeMarquee}
+              onTouchStart={() => pauseMarquee(0)}
+              onTouchMove={() => pauseMarquee(0)}
+              onTouchEnd={() => pauseMarquee(2500)}
+              onClick={() => pauseMarquee(2500)}
             >
               <div className="flex items-center w-max">
                 {[...subNavLinks, ...subNavLinks].map((item, idx) => (
