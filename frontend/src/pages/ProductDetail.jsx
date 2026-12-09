@@ -851,18 +851,21 @@ const ProductDetail = ({ onAddToCart }) => {
   return (
     <div className="bg-gray-100 min-h-screen py-6 sm:py-8">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
-        {/* Top Breadcrumb / Back */}
-        <div className="flex items-center justify-between mb-4 text-xs sm:text-sm text-gray-600">
+        {/* Top Back Button + Desktop Breadcrumb */}
+        <div className="flex items-center justify-between gap-3 mb-4 text-xs sm:text-sm text-gray-600">
           <button
             type="button"
             onClick={() => navigate(-1)}
-            className="inline-flex items-center gap-1.5 font-semibold text-gray-700 hover:text-orange-600 cursor-pointer"
+            className="inline-flex items-center gap-1.5 font-semibold text-gray-700 hover:text-orange-600 cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             Back
           </button>
 
-          <div className="truncate">
+          <nav
+            aria-label="Breadcrumb"
+            className="hidden sm:flex items-center truncate"
+          >
             <Link to="/" className="hover:text-orange-600">
               Home
             </Link>
@@ -874,8 +877,10 @@ const ProductDetail = ({ onAddToCart }) => {
               {product.category || "Products"}
             </Link>
             <span className="mx-1.5">/</span>
-            <span className="text-gray-900 font-semibold">{product.title}</span>
-          </div>
+            <span className="text-gray-900 font-semibold truncate">
+              {product.title}
+            </span>
+          </nav>
         </div>
 
         {/* Main Product Box */}
