@@ -7,3 +7,24 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@keyframes zdSubnavMarquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.zd-subnav-marquee {
+  display: flex;
+  width: max-content;
+  animation: zdSubnavMarquee 18s linear infinite;
+}
+
+.zd-subnav-marquee:hover,
+.zd-subnav-marquee:active,
+.zd-subnav-marquee.is-paused {
+  animation-play-state: paused;
+}

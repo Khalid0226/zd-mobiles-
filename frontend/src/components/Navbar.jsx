@@ -68,6 +68,39 @@ const Navbar = ({ cartCount = 0, user = null }) => {
       activeCategory.includes("earbud") ||
       activeCategory.includes("audio"));
 
+  const subNavLinks = [
+    {
+      label: "Today's Hot Deals",
+      to: "/shop",
+      isActive: isHotDealsActive,
+      baseWeight: "font-semibold",
+    },
+    {
+      label: "Smartphones",
+      to: "/shop?category=Smartphones",
+      isActive: isSmartphonesActive,
+      baseWeight: "",
+    },
+    {
+      label: "Trendy Covers",
+      to: "/shop?category=Covers & Cases",
+      isActive: isCoversActive,
+      baseWeight: "",
+    },
+    {
+      label: "Fast Chargers",
+      to: "/shop?category=Chargers & Cables",
+      isActive: isChargersActive,
+      baseWeight: "",
+    },
+    {
+      label: "Earbuds & Audio",
+      to: "/shop?category=Earbuds & Audio",
+      isActive: isAudioActive,
+      baseWeight: "",
+    },
+  ];
+
   return (
     <>
       <header className="sticky top-0 z-40 w-full shadow-md">
@@ -209,74 +242,55 @@ const Navbar = ({ cartCount = 0, user = null }) => {
         </div>
 
         {/* SUB-NAVBAR */}
-        <div className="bg-[#232F3E] text-white text-xs sm:text-sm px-3 lg:px-6 py-2">
-          <div className="max-w-[1440px] mx-auto flex items-center gap-4 overflow-x-auto no-scrollbar whitespace-nowrap">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="hidden lg:flex items-center gap-1 font-bold hover:text-orange-400 cursor-pointer"
-            >
-              <Menu className="w-4 h-4" /> All Categories
-            </button>
+        <div className="bg-[#232F3E] text-white text-xs sm:text-sm px-0 md:px-3 lg:px-6 py-2 overflow-hidden">
+          <div className="max-w-[1440px] mx-auto flex items-center gap-4">
+            {/* Mobile: Right-to-Left Continuous Loop */}
+            <div className="flex-1 overflow-hidden md:hidden">
+              <div className="zd-subnav-marquee items-center">
+                {[...subNavLinks, ...subNavLinks].map((item, idx) => (
+                  <Link
+                    key={`${item.label}-${idx}`}
+                    to={item.to}
+                    className={`px-3 whitespace-nowrap shrink-0 transition ${
+                      item.isActive
+                        ? "text-orange-400 font-bold"
+                        : `${item.baseWeight} text-gray-200 hover:text-orange-300`
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+            </div>
 
-            <Link
-              to="/shop"
-              className={`font-semibold transition ${
-                isHotDealsActive
-                  ? "text-orange-400 font-bold"
-                  : "text-gray-200 hover:text-orange-300"
-              }`}
-            >
-              Today&apos;s Hot Deals
-            </Link>
+            {/* Desktop & Tablet: Static Clean Strip */}
+            <div className="hidden md:flex items-center gap-4 overflow-x-auto no-scrollbar whitespace-nowrap flex-1">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="hidden lg:flex items-center gap-1 font-bold hover:text-orange-400 cursor-pointer"
+              >
+                <Menu className="w-4 h-4" /> All Categories
+              </button>
 
-            <Link
-              to="/shop?category=Smartphones"
-              className={`transition ${
-                isSmartphonesActive
-                  ? "text-orange-400 font-bold"
-                  : "text-gray-200 hover:text-orange-300"
-              }`}
-            >
-              Smartphones
-            </Link>
+              {subNavLinks.map((item) => (
+                <Link
+                  key={item.label}
+                  to={item.to}
+                  className={`transition ${
+                    item.isActive
+                      ? "text-orange-400 font-bold"
+                      : `${item.baseWeight} text-gray-200 hover:text-orange-300`
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              ))}
 
-            <Link
-              to="/shop?category=Covers & Cases"
-              className={`transition ${
-                isCoversActive
-                  ? "text-orange-400 font-bold"
-                  : "text-gray-200 hover:text-orange-300"
-              }`}
-            >
-              Trendy Covers
-            </Link>
-
-            <Link
-              to="/shop?category=Chargers & Cables"
-              className={`transition ${
-                isChargersActive
-                  ? "text-orange-400 font-bold"
-                  : "text-gray-200 hover:text-orange-300"
-              }`}
-            >
-              Fast Chargers
-            </Link>
-
-            <Link
-              to="/shop?category=Earbuds & Audio"
-              className={`transition ${
-                isAudioActive
-                  ? "text-orange-400 font-bold"
-                  : "text-gray-200 hover:text-orange-300"
-              }`}
-            >
-              Earbuds &amp; Audio
-            </Link>
-
-            <span className="ml-auto hidden sm:flex items-center gap-1 text-orange-300 font-medium">
-              <MapPin className="w-3.5 h-3.5" /> Gomtipur Store, Ahmedabad
-            </span>
+              <span className="ml-auto flex items-center gap-1 text-orange-300 font-medium">
+                <MapPin className="w-3.5 h-3.5" /> Gomtipur Store, Ahmedabad
+              </span>
+            </div>
           </div>
         </div>
 
@@ -411,7 +425,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             onClick={() => setMobileMenuOpen(false)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
               !mobileMenuOpen &&
-              (currentPath === "/login" || currentPath === "/register")
+              (currentPath === "/login" || currentPath === "/account" || currentPath === "/register")
                 ? "text-orange-400"
                 : "text-gray-200 hover:text-orange-400"
             }`}
