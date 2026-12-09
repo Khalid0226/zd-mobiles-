@@ -4,7 +4,6 @@ import {
   IndianRupee,
   ShoppingBag,
   AlertTriangle,
-  Users,
   PlusCircle,
   ArrowRight,
   TrendingUp,
@@ -14,8 +13,21 @@ import {
   getStoredOrders,
 } from "../../../utils/storeStorage";
 
-const getOrderAmount = (ord) =>
-  Number(ord?.totalAmount ?? ord?.total ?? ord?.amount ?? 0);
+const getOrderAmount = (ord) => {
+  const direct = Number(ord?.totalAmount ?? ord?.total ?? ord?.amount ?? NaN);
+  if (!Number.isNaN(direct) && direct > 0) return direct;
+
+  if (Array.isArray(ord?.items) && ord.items.length > 0) {
+    const itemsSum = ord.items.reduce((acc, item) => {
+      const price = Number(item?.price ?? item?.sellingPrice ?? 0) || 0;
+      const qty = Number(item?.qty ?? item?.quantity ?? 1) || 1;
+      return acc + price * qty;
+    }, 0);
+    if (itemsSum > 0) return itemsSum;
+  }
+
+  return !Number.isNaN(direct) ? direct : 0;
+};
 
 const getOrderDateLabel = (ord, idx) => {
   const rawDate = ord?.createdAt || ord?.date || ord?.orderDate;
@@ -113,7 +125,6 @@ const Dashboard = () => {
   const recentOrders = useMemo(() => orders.slice(0, 5), [orders]);
 
   const chartSeries = useMemo(() => {
-    const source = orders.length > 0 ? [...orders].reverse().slice(-7) : [];
     const fallbackBars = [
       { label: "Mon", value: 4500 },
       { label: "Tue", value: 8200 },
@@ -124,12 +135,21 @@ const Dashboard = () => {
       { label: "Sun", value: 10900 },
     ];
 
-    if (source.length === 0) return fallbackBars;
+    if (orders.length === 0) return fallbackBars;
 
-    return source.map((ord, idx) => ({
-      label: getOrderDateLabel(ord, idx),
+    const mapped = [...orders].reverse().slice(-7).map((ord, idx) => ({
+      label: `${getOrderDateLabel(ord, idx)} #${idx + 1}`,
       value: getOrderAmount(ord),
     }));
+
+    const hasPositiveRevenue = mapped.some((d) => d.value > 0);
+    return hasPositiveRevenue ? mapped : fallbackBars;
+  }, [orders]);
+
+  const isSampleCurve = useMemo(() => {
+    if (orders.length === 0) return true;
+    const realTotal = orders.reduce((acc, o) => acc + getOrderAmount(o), 0);
+    return realTotal <= 0;
   }, [orders]);
 
   const graphMeta = useMemo(() => {
@@ -315,9 +335,9 @@ const Dashboard = () => {
                 Order Value Trend
               </h2>
               <p className="text-xs text-gray-500">
-                {orders.length > 0
+                {!isSampleCurve
                   ? "Recent orders revenue curve (hover points for details)"
-                  : "Sample weekly sales curve (live orders aate hi update hoga)"}
+                  : "Sample weekly sales curve (paid orders aate hi live update hoga)"}
               </p>
             </div>
 
