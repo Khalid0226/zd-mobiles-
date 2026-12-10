@@ -10,10 +10,7 @@ import {
   Image as ImageIcon,
   Trash2,
 } from "lucide-react";
-import {
-  getStoredProducts,
-  saveStoredProducts,
-} from "../../../utils/storeStorage";
+import api from "../../../api/axios";
 
 const emptyImages = ["", "", "", "", "", ""];
 
@@ -88,6 +85,8 @@ const AddProduct = () => {
   const navigate = useNavigate();
   const isEditMode = Boolean(id);
 
+  const [loadingProduct, setLoadingProduct] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [formData, setFormData] = useState({
@@ -97,64 +96,115 @@ const AddProduct = () => {
   });
 
   useEffect(() => {
+    let active = true;
     setErrorMsg("");
 
     if (!isEditMode) {
       setNotFound(false);
+      setLoadingProduct(false);
       setFormData({
         ...initialFormState,
         variants: [createEmptyVariant()],
         images: [...emptyImages],
       });
-      return;
+      return () => {
+        active = false;
+      };
     }
 
-    const products = getStoredProducts();
-    const targetId = decodeURIComponent(id || "");
-    const found = products.find(
-      (item, idx) => String(item._id || item.id || idx) === targetId
-    );
+    const loadProductForEdit = async () => {
+      setLoadingProduct(true);
+      setNotFound(false);
+      try {
+        const targetId = decodeURIComponent(id || "");
+        let found = null;
 
-    if (!found) {
-      setNotFound(true);
-      return;
-    }
+        try {
+          const { data } = await api.get(`/products/${targetId}`);
+          found = data?.product || data?.data || data || null;
+          if (found && !found._id && !found.id && !found.title && !found.name) {
+            found = null;
+          }
+        } catch {
+          const { data } = await api.get("/admin/products");
+          const list = Array.isArray(data?.products)
+            ? data.products
+            : Array.isArray(data)
+            ? data
+            : [];
+          found =
+            list.find(
+              (item, idx) => String(item?._id || item?.id || idx) === targetId
+            ) || null;
+        }
 
-    const existingPrice = Number(found.price ?? found.sellingPrice ?? 0) || 0;
-    const colorsList = Array.isArray(found.colors)
-      ? found.colors.map((c) => String(c).trim()).filter(Boolean)
-      : found.color || found.variant
-      ? [String(found.color || found.variant).trim()]
-      : [];
+        if (!active) return;
 
-    setNotFound(false);
-    setFormData({
-      title: found.title || found.name || "",
-      brand: found.brand || "",
-      category: found.category || "Smartphones",
-      price: String(found.price ?? found.sellingPrice ?? ""),
-      mrp: String(found.mrp ?? found.originalPrice ?? ""),
-      stock: String(found.stock ?? "10"),
-      badge: found.badge || "HOT DEAL",
-      color: found.color || colorsList[0] || "",
-      colorsText: colorsList.join(", "),
-      colorImages:
-        found.colorImages && typeof found.colorImages === "object"
-          ? { ...found.colorImages }
-          : {},
-      storage: found.storage || found.ram || "",
-      connectivity: found.connectivity || found.wattage || found.battery || "",
-      warranty: found.warranty || "Brand / Store Warranty Applicable",
-      inTheBox: found.inTheBox || "1 Main Unit, Accessories & GST Invoice",
-      description: found.description || found.desc || "",
-      highlightsText: Array.isArray(found.highlights)
-        ? found.highlights.join("\n")
-        : Array.isArray(found.features)
-        ? found.features.join("\n")
-        : "",
-      variants: extractInitialVariants(found, existingPrice),
-      images: extractInitialImages(found),
-    });
+        if (!found) {
+          setNotFound(true);
+          return;
+        }
+
+        const existingPrice =
+          Number(found.price ?? found.sellingPrice ?? 0) || 0;
+        const colorsList = Array.isArray(found.colors)
+          ? found.colors.map((c) => String(c).trim()).filter(Boolean)
+          : found.color || found.variant
+          ? [String(found.color || found.variant).trim()]
+          : [];
+
+        setFormData({
+          title: found.title || found.name || "",
+          brand: found.brand || "",
+          category: found.category || "Smartphones",
+          price: String(found.price ?? found.sellingPrice ?? ""),
+          mrp: String(found.mrp ?? found.originalPrice ?? ""),
+          stock: String(found.stock ?? "10"),
+          badge: found.badge || "HOT DEAL",
+          color: found.color || colorsList[0] || "",
+          colorsText: colorsList.join(", "),
+          colorImages:
+            found.colorImages && typeof found.colorImages === "object"
+              ? { ...found.colorImages }
+              : {},
+          storage: found.storage || found.ram || "",
+          connectivity:
+            found.connectivity || found.wattage || found.battery || "",
+          warranty: found.warranty || "Brand / Store Warranty Applicable",
+          inTheBox:
+            found.inTheBox || "1 Main Unit, Accessories & GST Invoice",
+          description: found.description || found.desc || "",
+          highlightsText: Array.isArray(found.highlights)
+            ? found.highlights.join("\n")
+            : Array.isArray(found.features)
+            ? found.features.join("\n")
+            : "",
+          variants: extractInitialVariants(found, existingPrice),
+          images: extractInitialImages(found),
+        });
+      } catch (err) {
+        if (!active) return;
+        const status = err?.response?.status;
+        if (status === 404) {
+          setNotFound(true);
+        } else {
+          setErrorMsg(
+            err?.response?.data?.message ||
+              "Product detail load nahi ho payi. Kripya session check karein."
+          );
+        }
+      } finally {
+        if (active) {
+          setLoadingProduct(false);
+        }
+      }
+    };
+
+    loadProductForEdit();
+
+    return () => {
+      active = false;
+    };
   }, [id, isEditMode]);
 
   const liveColorList = useMemo(() => {
@@ -255,14 +305,15 @@ const AddProduct = () => {
     handleImageUrlChange(idx, "");
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
 
     const cleanTitle = formData.title.trim();
     const trimmedImages = formData.images.map((img) => img.trim());
     const requiredThree = trimmedImages.slice(0, 3);
 
-    if (!cleanTitle || !formData.price) {
+    if (!cleanTitle || formData.price === "") {
       setErrorMsg("Product Title aur Price bharna zaroori hai.");
       return;
     }
@@ -273,8 +324,8 @@ const AddProduct = () => {
     }
 
     const activeGallery = trimmedImages.filter(Boolean);
-    const priceNum = Number(formData.price) || 0;
-    const mrpNum = Number(formData.mrp) || priceNum;
+    const priceNum = Math.max(0, Number(formData.price) || 0);
+    const mrpNum = Math.max(priceNum, Number(formData.mrp) || priceNum);
     const stockNum = Math.max(0, Number(formData.stock) || 0);
 
     const parsedColors = liveColorList;
@@ -331,74 +382,70 @@ const AddProduct = () => {
       ...(formData.inTheBox.trim() && { inTheBox: formData.inTheBox.trim() }),
     };
 
-    const currentProducts = getStoredProducts();
+    const payload = {
+      title: cleanTitle,
+      brand: formData.brand.trim() || "ZD Store",
+      category: formData.category,
+      price: priceNum,
+      mrp: mrpNum,
+      stock: stockNum,
+      image: activeGallery[0],
+      images: activeGallery,
+      badge: formData.badge.trim() || "HOT DEAL",
+      color: primaryColor,
+      colors: parsedColors,
+      colorImages: cleanColorImages,
+      variants: parsedVariants,
+      storage: formData.storage.trim() || "Standard",
+      connectivity: formData.connectivity.trim() || "Standard",
+      warranty: formData.warranty.trim() || "Brand / Store Warranty Applicable",
+      inTheBox:
+        formData.inTheBox.trim() || "1 Main Unit, Accessories & GST Invoice",
+      description: formData.description.trim(),
+      highlights,
+      specs,
+    };
 
-    if (isEditMode) {
-      const targetId = decodeURIComponent(id || "");
-      const updated = currentProducts.map((item, idx) => {
-        const itemId = String(item._id || item.id || idx);
-        if (itemId !== targetId) return item;
-        return {
-          ...item,
-          title: cleanTitle,
-          brand: formData.brand.trim() || "ZD Store",
-          category: formData.category,
-          price: priceNum,
-          mrp: mrpNum,
-          stock: stockNum,
-          image: activeGallery[0],
-          images: activeGallery,
-          badge: formData.badge.trim() || "HOT DEAL",
-          color: primaryColor,
-          colors: parsedColors,
-          colorImages: cleanColorImages,
-          variants: parsedVariants,
-          storage: formData.storage.trim() || "Standard",
-          connectivity: formData.connectivity.trim() || "Standard",
-          warranty: formData.warranty.trim() || "Brand / Store Warranty Applicable",
-          inTheBox:
-            formData.inTheBox.trim() || "1 Main Unit, Accessories & GST Invoice",
-          description: formData.description.trim(),
-          highlights,
-          specs: {
-            ...(item.specs || {}),
-            ...specs,
-          },
-        };
-      });
-      saveStoredProducts(updated);
-    } else {
-      const newProduct = {
-        _id: `prod_${Date.now()}`,
-        title: cleanTitle,
-        brand: formData.brand.trim() || "ZD Store",
-        category: formData.category,
-        price: priceNum,
-        mrp: mrpNum,
-        stock: stockNum,
-        image: activeGallery[0],
-        images: activeGallery,
-        badge: formData.badge.trim() || "HOT DEAL",
-        color: primaryColor,
-        colors: parsedColors,
-        colorImages: cleanColorImages,
-        variants: parsedVariants,
-        storage: formData.storage.trim() || "Standard",
-        connectivity: formData.connectivity.trim() || "Standard",
-        warranty: formData.warranty.trim() || "Brand / Store Warranty Applicable",
-        inTheBox:
-          formData.inTheBox.trim() || "1 Main Unit, Accessories & GST Invoice",
-        description: formData.description.trim(),
-        highlights,
-        specs,
-        rating: 4.5,
-        reviews: 12,
-      };
-      saveStoredProducts([newProduct, ...currentProducts]);
+    setSubmitting(true);
+    setErrorMsg("");
+
+    try {
+      if (isEditMode) {
+        const targetId = decodeURIComponent(id || "");
+        await api.put(`/admin/products/${targetId}`, payload);
+      } else {
+        await api.post("/admin/products", payload);
+      }
+      navigate("/admin/products", { replace: true });
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status === 401 || status === 403) {
+        setErrorMsg(
+          err?.response?.data?.message ||
+            "Admin session invalid ya unauthorized hai. Kripya admin account se login karein."
+        );
+      } else {
+        setErrorMsg(
+          err?.response?.data?.message ||
+            (isEditMode
+              ? "Product update nahi ho paya. Kripya dobara try karein."
+              : "Product save nahi ho paya. Kripya dobara try karein.")
+        );
+      }
+    } finally {
+      setSubmitting(false);
     }
-
-    navigate("/admin/products");
   };
+
+  if (isEditMode && loadingProduct) {
+    return (
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 max-w-xl mx-auto">
+        <p className="text-sm font-bold text-gray-600">
+          Product details load ho rahi hain...
+        </p>
+      </div>
+    );
+  }
 
   if (isEditMode && notFound) {
     return (
@@ -992,17 +1039,18 @@ const AddProduct = () => {
 
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl shadow-sm transition cursor-pointer"
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl shadow-sm transition cursor-pointer"
             >
               {isEditMode ? (
                 <>
                   <Save className="w-4 h-4" />
-                  Update Product
+                  {submitting ? "Updating..." : "Update Product"}
                 </>
               ) : (
                 <>
                   <Plus className="w-4 h-4" />
-                  Save Product
+                  {submitting ? "Saving..." : "Save Product"}
                 </>
               )}
             </button>

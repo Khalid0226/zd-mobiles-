@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
   Plus,
@@ -15,23 +15,9 @@ import {
   ShieldCheck,
   Truck,
   CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
-import { mockProducts } from "../../../data/mockProducts";
-import {
-  getStoredProducts,
-  saveStoredProducts,
-} from "../../../utils/storeStorage";
-
-const fallbackGalleryPool = [
-  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1592899677977-9c10ca588bbd?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1601593346740-925612772716?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1583394838336-acd977736f90?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1546868871-7041f2a55e12?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1616348436168-de43ad0db179?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1585060544812-6b45742d762f?auto=format&fit=crop&w=900&q=80",
-];
+import api from "../../../api/axios";
 
 const COLOR_DOT_MAP = {
   burgundy: "#581c24",
@@ -63,13 +49,41 @@ const getColorSwatch = (label = "") => {
   return "#ea580c";
 };
 
+const parseStrictNumber = (val, fallback = 0) => {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? val : fallback;
+  }
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(String(val).trim());
+  return Number.isFinite(num) ? num : fallback;
+};
+
 const getProductPrice = (item) =>
-  Number(item?.price ?? item?.sellingPrice ?? item?.offerPrice ?? 0);
+  Math.max(
+    0,
+    parseStrictNumber(item?.price ?? item?.sellingPrice ?? item?.offerPrice, 0)
+  );
 
 const getProductMrp = (item, priceVal) =>
-  Number(item?.mrp ?? item?.originalPrice ?? priceVal);
+  Math.max(
+    0,
+    parseStrictNumber(item?.mrp ?? item?.originalPrice, priceVal)
+  );
 
 const getProductId = (item, idx) => String(item?._id || item?.id || idx);
+
+const getColorImageLookup = (colorImages, colorName) => {
+  if (!colorImages || !colorName) return "";
+  if (colorImages instanceof Map) {
+    return String(colorImages.get(colorName) || "").trim();
+  }
+  if (typeof colorImages === "object") {
+    return String(colorImages[colorName] || "").trim();
+  }
+  return "";
+};
 
 const getProductColors = (item) => {
   if (!item) return [];
@@ -85,14 +99,16 @@ const getProductColors = (item) => {
   return Array.from(new Set([primary, ...list].filter(Boolean)));
 };
 
-const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 10) => {
+const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 0) => {
   if (!item || !Array.isArray(item.variants)) return [];
   return item.variants
     .map((v) => {
       if (!v) return null;
       if (typeof v === "string") {
+        const cleanLabel = v.trim();
+        if (!cleanLabel) return null;
         return {
-          label: v.trim(),
+          label: cleanLabel,
           priceDelta: 0,
           mrp: baseMrp,
           inStock: stockVal > 0,
@@ -100,26 +116,30 @@ const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 10) => 
       }
       const label = String(v.label || v.name || "").trim();
       if (!label) return null;
+
       const delta =
         v.priceDelta !== undefined && v.priceDelta !== ""
-          ? Number(v.priceDelta) || 0
+          ? parseStrictNumber(v.priceDelta, 0)
           : v.price !== undefined && v.price !== ""
-          ? (Number(v.price) || 0) - basePrice
+          ? parseStrictNumber(v.price, basePrice) - basePrice
           : 0;
+
       const vMrp =
         v.mrp !== undefined && v.mrp !== ""
-          ? Number(v.mrp) || 0
+          ? Math.max(0, parseStrictNumber(v.mrp, 0))
           : baseMrp > basePrice
           ? Math.max(0, baseMrp + delta)
           : 0;
+
       const vStock =
         v.stock !== undefined && v.stock !== ""
-          ? Number(v.stock)
+          ? parseStrictNumber(v.stock, 0)
           : v.inStock !== undefined
           ? Boolean(v.inStock)
             ? stockVal
             : 0
           : stockVal;
+
       return {
         label,
         priceDelta: delta,
@@ -131,7 +151,7 @@ const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 10) => 
 };
 
 const getGalleryImages = (item, preferredColor = "") => {
-  if (!item) return fallbackGalleryPool.slice(0, 6);
+  if (!item) return [];
 
   const baseImages = [
     ...(Array.isArray(item.images) ? item.images : []),
@@ -140,41 +160,14 @@ const getGalleryImages = (item, preferredColor = "") => {
     .map((img) => (typeof img === "string" ? img.trim() : img?.url || ""))
     .filter(Boolean);
 
-  const uniqueBase = [...new Set(baseImages)];
-
-  const seedStr = String(item._id || item.id || item.title || "1");
-  const idNum = seedStr
-    .split("")
-    .reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
-
-  const shift = idNum % fallbackGalleryPool.length;
-  const rotatedPool = [
-    ...fallbackGalleryPool.slice(shift),
-    ...fallbackGalleryPool.slice(0, shift),
-  ];
-
-  const merged = [...uniqueBase];
-  for (const img of rotatedPool) {
-    if (merged.length >= 6) break;
-    if (!merged.includes(img)) {
-      merged.push(img);
-    }
-  }
-
-  const mappedImg =
-    preferredColor &&
-    item.colorImages &&
-    typeof item.colorImages === "object" &&
-    String(item.colorImages[preferredColor] || "").trim();
+  const uniqueGallery = Array.from(new Set(baseImages));
+  const mappedImg = getColorImageLookup(item.colorImages, preferredColor);
 
   if (mappedImg) {
-    return [mappedImg, ...merged.filter((img) => img !== mappedImg)].slice(
-      0,
-      6
-    );
+    return [mappedImg, ...uniqueGallery.filter((img) => img !== mappedImg)];
   }
 
-  return merged.slice(0, 6);
+  return uniqueGallery;
 };
 
 const getProductDescription = (item) => {
@@ -182,36 +175,17 @@ const getProductDescription = (item) => {
   if (typeof customDesc === "string" && customDesc.trim()) {
     return customDesc.trim();
   }
-  const title = item?.title || item?.name || "This product";
-  const brand = item?.brand || "ZD Store";
-  const category = item?.category || "Mobile & Accessories";
-  return `${title} by ${brand} is listed under ${category} at ZD Mobile & Accessories, Gomtipur, Ahmedabad. Built for daily reliability with genuine quality checking, transparent pricing, and fast store pickup or local delivery.`;
+  return "";
 };
 
 const getHighlightsList = (item) => {
   if (Array.isArray(item?.highlights) && item.highlights.length > 0) {
-    return item.highlights.map(String);
+    return item.highlights.map((h) => String(h).trim()).filter(Boolean);
   }
   if (Array.isArray(item?.features) && item.features.length > 0) {
-    return item.features.map(String);
+    return item.features.map((f) => String(f).trim()).filter(Boolean);
   }
-
-  const title = item?.title || item?.name || "This item";
-  const category = item?.category || "Mobile & Accessories";
-  const list = [
-    `${title} — genuine stock managed via ZD Mobile & Accessories`,
-    `Category: ${category}${item?.brand ? ` | Brand: ${item.brand}` : ""}`,
-  ];
-
-  const descText = getProductDescription(item);
-  const sentences = descText
-    .split(/[.\n]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 12);
-  list.push(...sentences.slice(0, 2));
-
-  list.push("Same-day store pickup available at Gomtipur, Ahmedabad");
-  return list.slice(0, 5);
+  return [];
 };
 
 const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => {
@@ -221,7 +195,7 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
       return;
     }
     if (!rows.some((r) => r.label.toLowerCase() === label.toLowerCase())) {
-      rows.push({ label, value: String(value) });
+      rows.push({ label, value: String(value).trim() });
     }
   };
 
@@ -247,28 +221,28 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
   const variants = getProductVariants(item, priceVal, mrpVal, stockVal);
 
   pushRow("Product ID / SKU", resolvedId);
-  pushRow("Brand", item?.brand || "ZD Store");
-  pushRow("Category", item?.category || "General");
+  pushRow("Brand", item?.brand);
+  pushRow("Category", item?.category);
   pushRow("Model / Title", item?.title || item?.name);
-  pushRow(
-    "Color / Variant",
-    colors.join(", ") || item?.color || item?.variant || "Standard"
-  );
+  pushRow("Color / Variant", colors.join(", ") || item?.color || item?.variant);
   if (variants.length > 0) {
     pushRow(
       "Variants",
       variants
         .map((v) => {
-          const vPrice = Math.max(0, priceVal + Number(v.priceDelta || 0));
+          const vPrice = Math.max(
+            0,
+            priceVal + parseStrictNumber(v.priceDelta, 0)
+          );
           return `${v.label} (₹${vPrice.toLocaleString("en-IN")})`;
         })
         .join(" | ")
     );
   }
-  pushRow("RAM / Storage", item?.storage || item?.ram || "Standard");
+  pushRow("RAM / Storage", item?.storage || item?.ram);
   pushRow(
     "Connectivity / Power",
-    item?.connectivity || item?.wattage || item?.battery || "Standard"
+    item?.connectivity || item?.wattage || item?.battery
   );
   pushRow("Selling Price", `₹${priceVal.toLocaleString("en-IN")}`);
   if (mrpVal > priceVal) {
@@ -280,10 +254,16 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
       )}%)`
     );
   }
-  pushRow("Stock Quantity", `${stockVal} units`);
-  pushRow("Badge / Tag", item?.badge || "Standard Listing");
-  pushRow("Warranty", item?.warranty || "Brand / Store Warranty Applicable");
-  pushRow("In The Box", item?.inTheBox || "1 Main Unit, Accessories & Invoice");
+  if (
+    item?.stock !== undefined &&
+    item?.stock !== null &&
+    String(item.stock).trim() !== ""
+  ) {
+    pushRow("Stock Quantity", `${stockVal} units`);
+  }
+  pushRow("Badge / Tag", item?.badge);
+  pushRow("Warranty", item?.warranty);
+  pushRow("In The Box", item?.inTheBox);
 
   const skipKeys = new Set([
     "_id",
@@ -321,6 +301,9 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
     "battery",
     "warranty",
     "inTheBox",
+    "createdAt",
+    "updatedAt",
+    "__v",
   ]);
 
   Object.entries(item || {}).forEach(([key, val]) => {
@@ -341,7 +324,10 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
 };
 
 const Products = () => {
-  const [products, setProducts] = useState(() => getStoredProducts());
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [productCategoryFilter, setProductCategoryFilter] = useState("All");
   const [selectedProduct, setSelectedProduct] = useState(null);
@@ -354,14 +340,49 @@ const Products = () => {
   const touchStartY = useRef(null);
   const touchDeltaX = useRef(0);
 
-  useEffect(() => {
-    saveStoredProducts(products);
-  }, [products]);
-
-  const notify = (msg) => {
+  const notify = useCallback((msg) => {
     setToast(msg);
     setTimeout(() => setToast(""), 2500);
-  };
+  }, []);
+
+  const fetchProducts = useCallback(
+    async (showRefreshToast = false) => {
+      setLoading(true);
+      setErrorMsg("");
+      try {
+        const { data } = await api.get("/admin/products");
+        const list = Array.isArray(data?.products)
+          ? data.products
+          : Array.isArray(data)
+          ? data
+          : [];
+        setProducts(list);
+        if (showRefreshToast) {
+          notify("Catalog database se refresh ho gaya.");
+        }
+      } catch (err) {
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          setErrorMsg(
+            err?.response?.data?.message ||
+              "Admin session invalid ya unauthorized hai. Kripya admin se login karein."
+          );
+        } else {
+          setErrorMsg(
+            err?.response?.data?.message ||
+              "Products load nahi ho paaye. Backend server check karein."
+          );
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  useEffect(() => {
+    fetchProducts(false);
+  }, [fetchProducts]);
 
   const openDetailModal = (item, itemId) => {
     const colors = getProductColors(item);
@@ -376,20 +397,33 @@ const Products = () => {
     setActiveImageIdx(0);
   };
 
-  const handleDelete = (itemId) => {
-    setProducts((prev) =>
-      prev.filter((item, idx) => getProductId(item, idx) !== itemId)
-    );
-    if (selectedProduct && selectedProduct._resolvedId === itemId) {
-      setSelectedProduct(null);
+  const handleDelete = async (itemId) => {
+    if (!itemId || deletingId) return;
+    setDeletingId(itemId);
+    setErrorMsg("");
+
+    try {
+      await api.delete(`/admin/products/${encodeURIComponent(itemId)}`);
+      setProducts((prev) =>
+        prev.filter((item, idx) => getProductId(item, idx) !== itemId)
+      );
+      if (selectedProduct && selectedProduct._resolvedId === itemId) {
+        setSelectedProduct(null);
+      }
+      notify("Product database se delete kar diya gaya.");
+    } catch (err) {
+      setErrorMsg(
+        err?.response?.data?.message ||
+          "Product delete nahi ho paya. Kripya dobara try karein."
+      );
+    } finally {
+      setDeletingId("");
     }
-    notify("Product delete kar diya gaya.");
   };
 
-  const handleResetDefaultProducts = () => {
-    setProducts(mockProducts);
+  const handleRefreshCatalog = () => {
     setSelectedProduct(null);
-    notify("Default mock products reset ho gaye.");
+    fetchProducts(true);
   };
 
   const filteredProducts = useMemo(() => {
@@ -413,7 +447,7 @@ const Products = () => {
     ? getProductMrp(selectedProduct, baseSelectedPrice)
     : 0;
   const selectedStock = selectedProduct
-    ? Number(selectedProduct.stock ?? 10)
+    ? Math.max(0, parseStrictNumber(selectedProduct.stock, 0))
     : 0;
 
   const modalVariants = useMemo(
@@ -432,11 +466,12 @@ const Products = () => {
   const activeVariant = modalVariants[modalSelectedVariantIdx] || null;
   const selectedPrice = Math.max(
     0,
-    baseSelectedPrice + Number(activeVariant?.priceDelta || 0)
+    baseSelectedPrice + parseStrictNumber(activeVariant?.priceDelta, 0)
   );
-  const selectedMrp = activeVariant?.mrp
-    ? Number(activeVariant.mrp)
-    : baseSelectedMrp;
+  const selectedMrp =
+    activeVariant?.mrp && parseStrictNumber(activeVariant.mrp, 0) > selectedPrice
+      ? parseStrictNumber(activeVariant.mrp, 0)
+      : baseSelectedMrp;
   const discountPct =
     selectedMrp > selectedPrice && selectedMrp > 0
       ? Math.round(((selectedMrp - selectedPrice) / selectedMrp) * 100)
@@ -480,6 +515,18 @@ const Products = () => {
         : [],
     [selectedProduct, selectedPrice, selectedMrp, selectedStock]
   );
+
+  const hasRating =
+    selectedProduct?.rating !== undefined &&
+    selectedProduct?.rating !== null &&
+    String(selectedProduct.rating).trim() !== "" &&
+    Number(selectedProduct.rating) > 0;
+
+  const hasReviews =
+    selectedProduct?.reviews !== undefined &&
+    selectedProduct?.reviews !== null &&
+    String(selectedProduct.reviews).trim() !== "" &&
+    Number(selectedProduct.reviews) > 0;
 
   const handlePrevImage = () => {
     if (gallery.length <= 1) return;
@@ -558,17 +605,25 @@ const Products = () => {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="flex items-start gap-2.5 bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-bold px-4 py-3 rounded-xl">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-base sm:text-lg font-extrabold text-gray-900">
-            Inventory ({filteredProducts.length})
+            Inventory ({loading ? "..." : filteredProducts.length})
           </h2>
           <button
             type="button"
-            onClick={handleResetDefaultProducts}
-            className="inline-flex items-center gap-1 text-xs font-bold text-gray-600 hover:text-orange-600 bg-gray-100 px-3 py-1.5 rounded-lg cursor-pointer"
+            onClick={handleRefreshCatalog}
+            disabled={loading}
+            className="inline-flex items-center gap-1 text-xs font-bold text-gray-600 hover:text-orange-600 disabled:opacity-60 bg-gray-100 px-3 py-1.5 rounded-lg cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset Mock Data
+            <RotateCcw className="w-3.5 h-3.5" /> Refresh Catalog
           </button>
         </div>
 
@@ -598,81 +653,100 @@ const Products = () => {
         </div>
 
         <div className="divide-y divide-gray-100">
-          {filteredProducts.map((item, idx) => {
-            const itemId = getProductId(item, idx);
-            const stockVal = Number(item.stock ?? 10);
-            const priceVal = getProductPrice(item);
-            const titleText = item.title || item.name || "Untitled Product";
+          {loading && (
+            <p className="py-8 text-center text-sm font-medium text-gray-500">
+              Products database se load ho rahe hain...
+            </p>
+          )}
 
-            return (
-              <div
-                key={itemId}
-                onClick={() => openDetailModal(item, itemId)}
-                className="py-3 px-2 -mx-2 rounded-lg hover:bg-orange-50/50 transition flex items-center justify-between gap-3 cursor-pointer group"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={item.image}
-                    alt={titleText}
-                    className="w-12 h-12 rounded-lg object-cover bg-gray-100 shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-gray-900 group-hover:text-orange-600 transition truncate">
-                      {titleText}
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      {item.category} &bull;{" "}
-                      <span className="font-bold text-orange-600">
-                        ₹{priceVal.toLocaleString("en-IN")}
-                      </span>{" "}
-                      &bull;{" "}
-                      <span
-                        className={
-                          stockVal <= 3
-                            ? "text-amber-600 font-bold"
-                            : "text-gray-600"
-                        }
-                      >
-                        Stock: {stockVal}
-                      </span>
-                    </p>
+          {!loading &&
+            filteredProducts.map((item, idx) => {
+              const itemId = getProductId(item, idx);
+              const stockVal = Math.max(0, parseStrictNumber(item.stock, 0));
+              const priceVal = getProductPrice(item);
+              const titleText = item.title || item.name || "Untitled Product";
+              const thumbSrc =
+                item.image ||
+                (Array.isArray(item.images) ? item.images[0] : "") ||
+                "";
+              const isDeletingThis = deletingId === itemId;
+
+              return (
+                <div
+                  key={itemId}
+                  onClick={() => openDetailModal(item, itemId)}
+                  className="py-3 px-2 -mx-2 rounded-lg hover:bg-orange-50/50 transition flex items-center justify-between gap-3 cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {thumbSrc ? (
+                      <img
+                        src={thumbSrc}
+                        alt={titleText}
+                        className="w-12 h-12 rounded-lg object-cover bg-gray-100 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-lg bg-gray-100 flex items-center justify-center text-[10px] font-bold text-gray-400 shrink-0">
+                        No Img
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-gray-900 group-hover:text-orange-600 transition truncate">
+                        {titleText}
+                      </p>
+                      <p className="text-xs text-gray-500">
+                        {item.category} &bull;{" "}
+                        <span className="font-bold text-orange-600">
+                          ₹{priceVal.toLocaleString("en-IN")}
+                        </span>{" "}
+                        &bull;{" "}
+                        <span
+                          className={
+                            stockVal <= 3
+                              ? "text-amber-600 font-bold"
+                              : "text-gray-600"
+                          }
+                        >
+                          Stock: {stockVal}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex items-center gap-1.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openDetailModal(item, itemId)}
+                      className="p-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer"
+                      aria-label="View product details"
+                      title="View full product details"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+                    <Link
+                      to={`/admin/products/edit/${encodeURIComponent(itemId)}`}
+                      className="p-2 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
+                      aria-label="Edit product"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={isDeletingThis}
+                      onClick={() => handleDelete(itemId)}
+                      className="p-2 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                      aria-label="Delete product"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
+              );
+            })}
 
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="flex items-center gap-1.5 shrink-0"
-                >
-                  <button
-                    type="button"
-                    onClick={() => openDetailModal(item, itemId)}
-                    className="p-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer"
-                    aria-label="View product details"
-                    title="View full product details"
-                  >
-                    <Eye className="w-4 h-4" />
-                  </button>
-                  <Link
-                    to={`/admin/products/edit/${encodeURIComponent(itemId)}`}
-                    className="p-2 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
-                    aria-label="Edit product"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(itemId)}
-                    className="p-2 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 cursor-pointer"
-                    aria-label="Delete product"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {filteredProducts.length === 0 && (
+          {!loading && filteredProducts.length === 0 && (
             <p className="py-8 text-center text-sm text-gray-500">
               Koi matching product nahi mila.
             </p>
@@ -690,7 +764,6 @@ const Products = () => {
             onClick={(e) => e.stopPropagation()}
             className="bg-white w-full max-w-4xl rounded-2xl border border-gray-200 shadow-2xl overflow-hidden my-auto"
           >
-            {/* Clean Top Bar */}
             <div className="flex items-center justify-end px-4 py-2.5 border-b border-gray-200 bg-white">
               <button
                 type="button"
@@ -702,11 +775,8 @@ const Products = () => {
               </button>
             </div>
 
-            {/* Scrollable Detail Content */}
             <div className="p-5 sm:p-6 max-h-[80vh] overflow-y-auto space-y-6">
-              {/* Top Section: Gallery + Buy/Overview Column */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* Left: Swipeable Main Image + 6 Demo/Product Thumbnails */}
                 <div className="lg:col-span-5 space-y-3">
                   <div
                     onTouchStart={handleTouchStart}
@@ -714,23 +784,30 @@ const Products = () => {
                     onTouchEnd={handleTouchEnd}
                     className="aspect-square w-full rounded-xl bg-gray-50 border border-gray-200 overflow-hidden flex items-center justify-center p-2 select-none touch-pan-y"
                   >
-                    <img
-                      src={mainImage}
-                      alt={
-                        selectedProduct.title ||
-                        selectedProduct.name ||
-                        "Product"
-                      }
-                      draggable={false}
-                      className="w-full h-full object-contain rounded-lg pointer-events-none"
-                    />
+                    {mainImage ? (
+                      <img
+                        src={mainImage}
+                        alt={
+                          selectedProduct.title ||
+                          selectedProduct.name ||
+                          "Product"
+                        }
+                        draggable={false}
+                        className="w-full h-full object-contain rounded-lg pointer-events-none"
+                      />
+                    ) : (
+                      <span className="text-xs font-bold text-gray-400">
+                        No image available
+                      </span>
+                    )}
                   </div>
 
                   {gallery.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] font-bold text-gray-500">
                         <span>
-                          Gallery ({gallery.length} images)
+                          Gallery ({gallery.length}{" "}
+                          {gallery.length === 1 ? "image" : "images"})
                           {modalSelectedColor ? ` • ${modalSelectedColor}` : ""}
                         </span>
                         <span>
@@ -761,7 +838,6 @@ const Products = () => {
                   )}
                 </div>
 
-                {/* Right: Title, Rating, Price, Amazon-Style Swipes, Service Badges */}
                 <div className="lg:col-span-7 space-y-4">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -788,21 +864,26 @@ const Products = () => {
                       {selectedProduct.title || selectedProduct.name}
                     </h3>
 
-                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                      <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-md">
-                        <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                        {selectedProduct.rating ?? "4.5"} out of 5
-                      </span>
-                      <span className="text-xs font-semibold text-sky-700">
-                        {(selectedProduct.reviews ?? 24).toLocaleString(
-                          "en-IN"
-                        )}{" "}
-                        ratings &amp; reviews
-                      </span>
-                    </div>
+                    {(hasRating || hasReviews) && (
+                      <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                        {hasRating && (
+                          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-md">
+                            <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                            {selectedProduct.rating} out of 5
+                          </span>
+                        )}
+                        {hasReviews && (
+                          <span className="text-xs font-semibold text-sky-700">
+                            {Number(selectedProduct.reviews).toLocaleString(
+                              "en-IN"
+                            )}{" "}
+                            ratings &amp; reviews
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Amazon Mobile Style: Tall Colour Cards + Tall Variant/Size Cards (1-Line Horizontal Swipe) */}
                   {(modalColors.length > 0 || modalVariants.length > 0) && (
                     <div className="space-y-4">
                       {modalColors.length > 0 && (
@@ -860,11 +941,12 @@ const Products = () => {
                               const isSelected = modalSelectedVariantIdx === idx;
                               const vPrice = Math.max(
                                 0,
-                                baseSelectedPrice + Number(v.priceDelta || 0)
+                                baseSelectedPrice +
+                                  parseStrictNumber(v.priceDelta, 0)
                               );
                               const vMrp =
-                                v.mrp && Number(v.mrp) > vPrice
-                                  ? Number(v.mrp)
+                                v.mrp && parseStrictNumber(v.mrp, 0) > vPrice
+                                  ? parseStrictNumber(v.mrp, 0)
                                   : 0;
                               return (
                                 <button
@@ -912,7 +994,6 @@ const Products = () => {
                     </div>
                   )}
 
-                  {/* Price & Stock Block */}
                   <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-2">
                     <div className="flex flex-wrap items-baseline gap-2.5">
                       {discountPct > 0 && (
@@ -935,7 +1016,7 @@ const Products = () => {
                     </div>
 
                     <p className="text-[11px] text-gray-500 font-medium">
-                      Inclusive of all taxes &bull; Sold &amp; managed by{" "}
+                      Sold &amp; managed by{" "}
                       <strong className="text-gray-700">
                         ZD Mobile &amp; Accessories
                       </strong>
@@ -952,101 +1033,102 @@ const Products = () => {
                         }`}
                       >
                         {selectedStock === 0
-                          ? "Currently Unavailable / Out of Stock"
+                          ? "Out of Stock"
                           : selectedStock <= 3
-                          ? `Only ${selectedStock} left in stock — Order / Restock soon`
-                          : `In Stock (${selectedStock} units ready)`}
+                          ? `Only ${selectedStock} left in stock`
+                          : `In Stock (${selectedStock} units)`}
                       </span>
                     </div>
                   </div>
 
-                  {/* Service / Trust Strip */}
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
                       <Truck className="w-4 h-4 mx-auto text-orange-600 mb-1" />
                       <p className="text-[11px] font-bold text-gray-800">
-                        Local &amp; Store Pickup
+                        Store Pickup
                       </p>
                       <p className="text-[10px] text-gray-400">
-                        Gomtipur, Ahmedabad
+                        Gomtipur &amp; Kheda
                       </p>
                     </div>
                     <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
                       <ShieldCheck className="w-4 h-4 mx-auto text-emerald-600 mb-1" />
                       <p className="text-[11px] font-bold text-gray-800">
-                        100% Genuine
+                        Catalog Verified
                       </p>
                       <p className="text-[10px] text-gray-400">
-                        Verified catalog item
+                        MongoDB Live
                       </p>
                     </div>
                     <div className="p-2.5 rounded-xl border border-gray-200/80 bg-white">
                       <CheckCircle2 className="w-4 h-4 mx-auto text-blue-600 mb-1" />
                       <p className="text-[11px] font-bold text-gray-800">
-                        Easy Billing
+                        Billing Ready
                       </p>
                       <p className="text-[10px] text-gray-400">
-                        GST / Store receipt
+                        Store record
                       </p>
                     </div>
                   </div>
 
-                  {/* About This Item / Highlights */}
-                  <div>
-                    <h4 className="text-xs font-black uppercase tracking-wider text-gray-800 mb-2">
-                      About this item
-                    </h4>
-                    <ul className="space-y-1.5 text-xs sm:text-sm text-gray-700 list-disc pl-4">
-                      {highlights.map((pt, i) => (
-                        <li key={i} className="leading-relaxed">
-                          {pt}
-                        </li>
-                      ))}
-                    </ul>
+                  {highlights.length > 0 && (
+                    <div>
+                      <h4 className="text-xs font-black uppercase tracking-wider text-gray-800 mb-2">
+                        About this item
+                      </h4>
+                      <ul className="space-y-1.5 text-xs sm:text-sm text-gray-700 list-disc pl-4">
+                        {highlights.map((pt, i) => (
+                          <li key={i} className="leading-relaxed">
+                            {pt}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {descriptionText && (
+                <div className="border-t border-gray-200 pt-4">
+                  <h4 className="text-sm font-black text-gray-900 mb-1.5">
+                    Product Description
+                  </h4>
+                  <p className="text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                    {descriptionText}
+                  </p>
+                </div>
+              )}
+
+              {specRows.length > 0 && (
+                <div className="border-t border-gray-200 pt-4">
+                  <h4 className="text-sm font-black text-gray-900 mb-3">
+                    Product Information &amp; Specifications
+                  </h4>
+                  <div className="rounded-xl border border-gray-200 overflow-hidden">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                      <tbody className="divide-y divide-gray-200">
+                        {specRows.map((row, rIdx) => (
+                          <tr
+                            key={`${row.label}_${rIdx}`}
+                            className={
+                              rIdx % 2 === 0 ? "bg-gray-50/70" : "bg-white"
+                            }
+                          >
+                            <th className="py-2.5 px-4 font-bold text-gray-600 w-2/5 sm:w-1/3 border-r border-gray-200/80">
+                              {row.label}
+                            </th>
+                            <td className="py-2.5 px-4 font-semibold text-gray-900 break-words">
+                              {row.value}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
-              </div>
-
-              {/* Full Description */}
-              <div className="border-t border-gray-200 pt-4">
-                <h4 className="text-sm font-black text-gray-900 mb-1.5">
-                  Product Description
-                </h4>
-                <p className="text-xs sm:text-sm text-gray-700 leading-relaxed whitespace-pre-line">
-                  {descriptionText}
-                </p>
-              </div>
-
-              {/* Technical & Product Details Table */}
-              <div className="border-t border-gray-200 pt-4">
-                <h4 className="text-sm font-black text-gray-900 mb-3">
-                  Product Information &amp; Specifications
-                </h4>
-                <div className="rounded-xl border border-gray-200 overflow-hidden">
-                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                    <tbody className="divide-y divide-gray-200">
-                      {specRows.map((row, rIdx) => (
-                        <tr
-                          key={`${row.label}_${rIdx}`}
-                          className={
-                            rIdx % 2 === 0 ? "bg-gray-50/70" : "bg-white"
-                          }
-                        >
-                          <th className="py-2.5 px-4 font-bold text-gray-600 w-2/5 sm:w-1/3 border-r border-gray-200/80">
-                            {row.label}
-                          </th>
-                          <td className="py-2.5 px-4 font-semibold text-gray-900 break-words">
-                            {row.value}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              )}
             </div>
 
-            {/* Bottom Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 border-t border-gray-200 bg-gray-50">
               <p className="text-[11px] text-gray-500 font-medium">
                 ZD Mobile &amp; Accessories &bull; Gomtipur, Ahmedabad
@@ -1055,11 +1137,14 @@ const Products = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={deletingId === selectedProduct._resolvedId}
                   onClick={() => handleDelete(selectedProduct._resolvedId)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold text-red-600 bg-red-50 hover:bg-red-100 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold text-red-600 bg-red-50 hover:bg-red-100 disabled:opacity-50 transition cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
-                  Delete
+                  {deletingId === selectedProduct._resolvedId
+                    ? "Deleting..."
+                    : "Delete"}
                 </button>
 
                 <Link

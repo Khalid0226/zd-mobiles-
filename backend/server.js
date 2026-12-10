@@ -8,15 +8,19 @@ import session from "express-session";
 import connectDB from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import productRoutes from "./routes/productRoutes.js";
 
 connectDB();
 
 const app = express();
 
-const allowedOrigins = [
-  process.env.CLIENT_URL || "http://localhost:5173",
-  "http://localhost:5173",
-];
+const allowedOrigins = Array.from(
+  new Set(
+    [process.env.CLIENT_URL || "http://localhost:5173", "http://localhost:5173"].filter(
+      Boolean
+    )
+  )
+);
 
 app.use(
   cors({
@@ -24,7 +28,8 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: "15mb" }));
+app.use(express.urlencoded({ extended: true, limit: "15mb" }));
 app.use(cookieParser());
 
 app.use(
@@ -47,6 +52,7 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/products", productRoutes);
 app.use("/api/admin", adminRoutes);
 
 const PORT = process.env.PORT || 5000;
