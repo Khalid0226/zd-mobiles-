@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useCallback } from "react";
 import {
   Users,
   Search,
@@ -12,8 +12,9 @@ import {
   X,
   ChevronRight,
   Award,
+  RefreshCw,
 } from "lucide-react";
-import { getStoredOrders } from "../../../utils/storeStorage";
+import api from "../../../api/axios";
 
 const getOrderItems = (ord) => {
   if (Array.isArray(ord?.items) && ord.items.length > 0) {
@@ -52,24 +53,145 @@ const getInitials = (name = "") => {
 };
 
 const getStatusBadgeClass = (status) => {
-  switch (status) {
-    case "Delivered":
+  switch (String(status || "").toLowerCase()) {
+    case "delivered":
       return "bg-emerald-50 text-emerald-700 border-emerald-200";
-    case "Ready for Pickup":
+    case "ready for pickup":
       return "bg-indigo-50 text-indigo-700 border-indigo-200";
-    case "Confirmed":
+    case "confirmed":
       return "bg-blue-50 text-blue-700 border-blue-200";
-    case "Cancelled":
+    case "cancelled":
       return "bg-red-50 text-red-700 border-red-200";
     default:
       return "bg-amber-50 text-amber-700 border-amber-200";
   }
 };
 
+const normalizeCustomer = (raw, index) => {
+  const stats = raw?.stats || {};
+  const rawOrders = Array.isArray(stats.orders) ? stats.orders : [];
+
+  const ordersHistory = rawOrders.map((ord, ordIdx) => {
+    const items = getOrderItems(ord);
+    const unitsInOrder = items.reduce((sum, it) => sum + it.qty, 0);
+    const amount = getOrderAmount(ord, items);
+    return {
+      ordId: ord?.orderNumber || ord?.id || ord?._id || `ord_${ordIdx + 1}`,
+      status: ord?.status || "Pending",
+      amount,
+      unitsInOrder,
+      items,
+      date: ord?.createdAt || ord?.date || ord?.orderDate || "",
+    };
+  });
+
+  const addrObj =
+    typeof raw?.address === "object" && raw?.address !== null
+      ? raw.address
+      : {};
+  const area = (
+    raw?.area ||
+    addrObj.area ||
+    addrObj.city ||
+    (typeof raw?.address === "string" ? raw.address : "") ||
+    "Gomtipur, Ahmedabad"
+  ).trim();
+
+  const ordersCount = Number(stats.ordersCount ?? ordersHistory.length) || 0;
+  const productsCount =
+    Number(
+      stats.productsOrdered ??
+        ordersHistory
+          .filter((o) => String(o.status).toLowerCase() !== "cancelled")
+          .reduce((sum, o) => sum + o.unitsInOrder, 0)
+    ) || 0;
+  const deliveredCount =
+    Number(
+      stats.deliveredOrders ??
+        ordersHistory.filter(
+          (o) => String(o.status).toLowerCase() === "delivered"
+        ).length
+    ) || 0;
+  const cancelledCount =
+    Number(
+      stats.cancelledOrders ??
+        ordersHistory.filter(
+          (o) => String(o.status).toLowerCase() === "cancelled"
+        ).length
+    ) || 0;
+  const totalSpent =
+    Number(
+      stats.totalSpend ??
+        ordersHistory
+          .filter((o) => String(o.status).toLowerCase() !== "cancelled")
+          .reduce((sum, o) => sum + o.amount, 0)
+    ) || 0;
+
+  return {
+    id: String(raw?._id || raw?.id || `cust_${index + 1}`),
+    role: String(raw?.role || "customer").toLowerCase(),
+    name: (raw?.name || `Customer #${index + 1}`).trim(),
+    phone: String(raw?.phone || raw?.mobile || "").trim() || "Not provided",
+    email: String(raw?.email || "").trim() || "Not provided",
+    area,
+    ordersCount,
+    productsCount,
+    deliveredCount,
+    cancelledCount,
+    totalSpent,
+    ordersHistory,
+  };
+};
+
 const Customers = () => {
-  const orders = useMemo(() => getStoredOrders(), []);
+  const [customers, setCustomers] = useState([]);
+  const [apiSummary, setApiSummary] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
+
+  const fetchCustomers = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const { data } = await api.get("/admin/customers");
+      const list = Array.isArray(data?.customers)
+        ? data.customers
+        : Array.isArray(data)
+        ? data
+        : [];
+
+      const customerOnly = list
+        .filter((item) => String(item?.role || "customer").toLowerCase() === "customer")
+        .map((item, idx) => normalizeCustomer(item, idx))
+        .sort((a, b) => b.totalSpent - a.totalSpent);
+
+      setCustomers(customerOnly);
+      setApiSummary(data?.summary || null);
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status === 401 || status === 403) {
+        setErrorMsg(
+          err?.response?.data?.message ||
+            "Admin session invalid ya expire ho gaya hai. Kripya admin login karein."
+        );
+      } else {
+        setErrorMsg(
+          err?.response?.data?.message ||
+            "Customers data load nahi ho paya. Kripya admin session check karein."
+        );
+      }
+      setCustomers([]);
+      setApiSummary(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCustomers();
+  }, [fetchCustomers]);
 
   useEffect(() => {
     if (!selectedCustomerId) return;
@@ -79,78 +201,6 @@ const Customers = () => {
       document.body.style.overflow = prevOverflow;
     };
   }, [selectedCustomerId]);
-
-  const customers = useMemo(() => {
-    const map = new Map();
-
-    orders.forEach((ord, index) => {
-      const cust = ord?.customer || ord?.shippingAddress || ord?.user || {};
-      const name = (
-        cust.name ||
-        ord?.customerName ||
-        ord?.name ||
-        `Customer #${index + 1}`
-      ).trim();
-      const phone = (cust.phone || ord?.phone || ord?.mobile || "").trim();
-      const email = (cust.email || ord?.email || "").trim();
-      const area = (
-        cust.area ||
-        cust.city ||
-        cust.address ||
-        ord?.address ||
-        "Gomtipur, Ahmedabad"
-      ).trim();
-
-      const status = ord?.status || "Pending";
-      const items = getOrderItems(ord);
-      const unitsInOrder = items.reduce((sum, it) => sum + it.qty, 0);
-      const amount = getOrderAmount(ord, items);
-      const ordId = ord?.id || ord?._id || `ord_${index + 1}`;
-      const rawDate = ord?.createdAt || ord?.date || ord?.orderDate || "";
-
-      const key = phone
-        ? `${name.toLowerCase()}_${phone}`
-        : `${name.toLowerCase()}_${index}`;
-
-      const orderSummary = {
-        ordId,
-        status,
-        amount,
-        unitsInOrder,
-        items,
-        date: rawDate,
-      };
-
-      if (!map.has(key)) {
-        map.set(key, {
-          id: key,
-          name,
-          phone: phone || "Not provided",
-          email: email || "Not provided",
-          area,
-          ordersCount: 1,
-          productsCount: unitsInOrder,
-          deliveredCount: status === "Delivered" ? 1 : 0,
-          cancelledCount: status === "Cancelled" ? 1 : 0,
-          totalSpent: status !== "Cancelled" ? amount : 0,
-          ordersHistory: [orderSummary],
-        });
-      } else {
-        const existing = map.get(key);
-        existing.ordersCount += 1;
-        existing.productsCount += unitsInOrder;
-        if (status === "Delivered") existing.deliveredCount += 1;
-        else if (status === "Cancelled") existing.cancelledCount += 1;
-
-        if (status !== "Cancelled") {
-          existing.totalSpent += amount;
-        }
-        existing.ordersHistory.push(orderSummary);
-      }
-    });
-
-    return Array.from(map.values()).sort((a, b) => b.totalSpent - a.totalSpent);
-  }, [orders]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -170,6 +220,15 @@ const Customers = () => {
   );
 
   const summaryStats = useMemo(() => {
+    if (apiSummary) {
+      return {
+        totalCustomers: Number(apiSummary.totalCustomers ?? customers.length) || 0,
+        totalProducts: Number(apiSummary.productsOrdered ?? 0) || 0,
+        totalDelivered: Number(apiSummary.deliveredOrders ?? 0) || 0,
+        totalCancelled: Number(apiSummary.cancelledOrders ?? 0) || 0,
+      };
+    }
+
     return customers.reduce(
       (acc, c) => {
         acc.totalCustomers += 1;
@@ -185,7 +244,7 @@ const Customers = () => {
         totalProducts: 0,
       }
     );
-  }, [customers]);
+  }, [apiSummary, customers]);
 
   return (
     <div className="space-y-5">
@@ -196,10 +255,21 @@ const Customers = () => {
             Customers Directory
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-            Har customer ke ordered products, delivered orders, cancelled orders
-            aur total spend ki poori detail
+            Har customer (<code className="text-xs">role: customer</code>) ke
+            ordered products, delivered orders, cancelled orders aur total spend
+            ki poori detail
           </p>
         </div>
+
+        <button
+          type="button"
+          onClick={fetchCustomers}
+          disabled={loading}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 disabled:opacity-60 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+          <span>{loading ? "Refreshing..." : "Refresh"}</span>
+        </button>
       </div>
 
       {/* Top KPI Cards */}
@@ -286,9 +356,19 @@ const Customers = () => {
           </div>
         </div>
 
-        {filteredCustomers.length === 0 ? (
+        {errorMsg && (
+          <p className="text-xs sm:text-sm font-bold text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
+            {errorMsg}
+          </p>
+        )}
+
+        {loading ? (
+          <p className="py-10 text-center text-sm font-semibold text-gray-500">
+            Customers data load ho raha hai...
+          </p>
+        ) : filteredCustomers.length === 0 ? (
           <p className="py-10 text-center text-sm text-gray-500">
-            Abhi tak koi matching customer order record nahi hai.
+            Abhi tak koi matching customer record nahi hai.
           </p>
         ) : (
           <div className="space-y-3.5">
@@ -520,59 +600,65 @@ const Customers = () => {
                   </span>
                 </h4>
 
-                <div className="space-y-2.5">
-                  {activeCustomer.ordersHistory.map((entry) => (
-                    <div
-                      key={entry.ordId}
-                      className="rounded-xl border border-gray-200 p-3.5 bg-gray-50/50 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs sm:text-sm font-black text-gray-900">
-                            Order #{entry.ordId}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${getStatusBadgeClass(
-                              entry.status
-                            )}`}
-                          >
-                            {entry.status}
-                          </span>
+                {activeCustomer.ordersHistory.length === 0 ? (
+                  <p className="text-xs text-gray-500 py-4 text-center border border-dashed border-gray-200 rounded-xl">
+                    Is customer ne abhi tak koi order place nahi kiya hai.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {activeCustomer.ordersHistory.map((entry) => (
+                      <div
+                        key={entry.ordId}
+                        className="rounded-xl border border-gray-200 p-3.5 bg-gray-50/50 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs sm:text-sm font-black text-gray-900">
+                              Order #{entry.ordId}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${getStatusBadgeClass(
+                                entry.status
+                              )}`}
+                            >
+                              {entry.status}
+                            </span>
+                          </div>
+
+                          <div className="text-right">
+                            <span className="text-xs sm:text-sm font-black text-gray-900 tabular-nums">
+                              ₹{entry.amount.toLocaleString("en-IN")}
+                            </span>
+                            <span className="text-[11px] text-gray-500 ml-2">
+                              ({entry.unitsInOrder}{" "}
+                              {entry.unitsInOrder === 1 ? "product" : "products"})
+                            </span>
+                          </div>
                         </div>
 
-                        <div className="text-right">
-                          <span className="text-xs sm:text-sm font-black text-gray-900 tabular-nums">
-                            ₹{entry.amount.toLocaleString("en-IN")}
-                          </span>
-                          <span className="text-[11px] text-gray-500 ml-2">
-                            ({entry.unitsInOrder}{" "}
-                            {entry.unitsInOrder === 1 ? "product" : "products"})
-                          </span>
+                        <div className="space-y-1 pl-1">
+                          {entry.items.map((item) => (
+                            <p
+                              key={item.id}
+                              className="text-xs text-gray-700 flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate">
+                                &bull; {item.title}{" "}
+                                <strong className="text-gray-900">
+                                  &times;{item.qty}
+                                </strong>
+                              </span>
+                              <span className="font-semibold text-gray-800 tabular-nums shrink-0">
+                                ₹
+                                {(item.price * item.qty).toLocaleString("en-IN")}
+                              </span>
+                            </p>
+                          ))}
                         </div>
                       </div>
-
-                      <div className="space-y-1 pl-1">
-                        {entry.items.map((item) => (
-                          <p
-                            key={item.id}
-                            className="text-xs text-gray-700 flex items-center justify-between gap-2"
-                          >
-                            <span className="truncate">
-                              &bull; {item.title}{" "}
-                              <strong className="text-gray-900">
-                                &times;{item.qty}
-                              </strong>
-                            </span>
-                            <span className="font-semibold text-gray-800 tabular-nums shrink-0">
-                              ₹
-                              {(item.price * item.qty).toLocaleString("en-IN")}
-                            </span>
-                          </p>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

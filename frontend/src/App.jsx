@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   BrowserRouter as Router,
   Routes,
   Route,
   useLocation,
+  Navigate,
 } from "react-router-dom";
+import api from "./api/axios";
 import Navbar from "./components/Navbar";
 import Home from "./pages/Home";
 import Shop from "./pages/Shop";
@@ -23,6 +25,57 @@ import AdminProducts from "./pages/admin/pages/Products";
 import AdminAddProduct from "./pages/admin/pages/AddProduct";
 import AdminOrders from "./pages/admin/pages/Orders";
 import AdminCustomers from "./pages/admin/pages/Customers";
+
+const SessionLoadingScreen = () => (
+  <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
+    <p className="text-xs sm:text-sm font-bold text-gray-600">
+      Session verify ho raha hai...
+    </p>
+  </div>
+);
+
+const ProtectedRoute = ({ user, checkingAuth, allowedRoles, children }) => {
+  if (checkingAuth && !user) {
+    return <SessionLoadingScreen />;
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const role = String(user.role || "").toLowerCase();
+  if (Array.isArray(allowedRoles) && !allowedRoles.includes(role)) {
+    return <Navigate to={role === "admin" ? "/admin" : "/account"} replace />;
+  }
+
+  return children;
+};
+
+const CustomerRoute = ({ user, checkingAuth, children }) => {
+  if (checkingAuth && !user) {
+    return <SessionLoadingScreen />;
+  }
+
+  const role = String(user?.role || "").toLowerCase();
+  if (role === "admin") {
+    return <Navigate to="/admin" replace />;
+  }
+
+  return children;
+};
+
+const GuestRoute = ({ user, checkingAuth, children }) => {
+  if (checkingAuth && !user) {
+    return <SessionLoadingScreen />;
+  }
+
+  if (user) {
+    const role = String(user.role || "").toLowerCase();
+    return <Navigate to={role === "admin" ? "/admin" : "/account"} replace />;
+  }
+
+  return children;
+};
 
 const AppContent = () => {
   const { pathname } = useLocation();
@@ -46,14 +99,31 @@ const AppContent = () => {
     }
   });
 
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem("zd_user");
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
+  // User session cookie se load hoga (localStorage use nahi hoga)
+  const [user, setUser] = useState(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+
+  const restoreSessionUser = useCallback(async (isInitial = false) => {
+    if (isInitial) {
+      setCheckingAuth(true);
     }
-  });
+    try {
+      const { data } = await api.get("/auth/me");
+      if (data?.ok && data?.user) {
+        setUser(data.user);
+      } else {
+        setUser(null);
+      }
+    } catch {
+      setUser(null);
+    } finally {
+      setCheckingAuth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    restoreSessionUser(true);
+  }, [restoreSessionUser]);
 
   useEffect(() => {
     try {
@@ -70,18 +140,6 @@ const AppContent = () => {
       // ignore storage quota errors
     }
   }, [orders]);
-
-  useEffect(() => {
-    try {
-      if (user) {
-        localStorage.setItem("zd_user", JSON.stringify(user));
-      } else {
-        localStorage.removeItem("zd_user");
-      }
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [user]);
 
   const handleAddToCart = (product, qty = 1) => {
     const addQty = Math.max(1, Number(qty) || 1);
@@ -128,93 +186,144 @@ const AppContent = () => {
   };
 
   const handleAuthSuccess = (userData) => {
-    setUser(userData);
+    setUser(userData || null);
+    setCheckingAuth(false);
   };
 
-  const handleLogout = () => {
-    setUser(null);
+  const handleLogout = async () => {
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      // ignore logout network errors and clear client state
+    } finally {
+      setUser(null);
+      setCheckingAuth(false);
+    }
   };
 
   const totalCartItems = cart.reduce((acc, item) => acc + item.qty, 0);
+  const isAdminUser = String(user?.role || "").toLowerCase() === "admin";
 
   if (isAdminRoute) {
     return (
-      <Routes>
-        <Route path="/admin" element={<AdminLayout />}>
-          <Route index element={<AdminDashboard />} />
-          <Route path="products" element={<AdminProducts />} />
-          <Route path="products/add" element={<AdminAddProduct />} />
-          <Route path="products/edit/:id" element={<AdminAddProduct />} />
-          <Route path="orders" element={<AdminOrders />} />
-          <Route path="customers" element={<AdminCustomers />} />
+      <ProtectedRoute
+        user={user}
+        checkingAuth={checkingAuth}
+        allowedRoles={["admin"]}
+      >
+        <Routes>
+          <Route
+            path="/admin"
+            element={<AdminLayout user={user} onLogout={handleLogout} />}
+          >
+            <Route index element={<AdminDashboard />} />
+            <Route path="products" element={<AdminProducts />} />
+            <Route path="products/add" element={<AdminAddProduct />} />
+            <Route path="products/edit/:id" element={<AdminAddProduct />} />
+            <Route path="orders" element={<AdminOrders />} />
+            <Route path="customers" element={<AdminCustomers />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
           <Route path="*" element={<NotFound />} />
-        </Route>
-        <Route path="*" element={<NotFound />} />
-      </Routes>
+        </Routes>
+      </ProtectedRoute>
     );
   }
 
   return (
     <div className="min-h-screen bg-gray-100 flex flex-col">
-      <Navbar cartCount={totalCartItems} user={user} />
+      {!isAdminUser && <Navbar cartCount={totalCartItems} user={user} />}
       <main className="flex-1">
         <Routes>
-          <Route path="/" element={<Home onAddToCart={handleAddToCart} />} />
+          <Route
+            path="/"
+            element={
+              <CustomerRoute user={user} checkingAuth={checkingAuth}>
+                <Home onAddToCart={handleAddToCart} />
+              </CustomerRoute>
+            }
+          />
           <Route
             path="/shop"
-            element={<Shop onAddToCart={handleAddToCart} />}
+            element={
+              <CustomerRoute user={user} checkingAuth={checkingAuth}>
+                <Shop onAddToCart={handleAddToCart} />
+              </CustomerRoute>
+            }
           />
           <Route
             path="/product/:id"
-            element={<ProductDetail onAddToCart={handleAddToCart} />}
+            element={
+              <CustomerRoute user={user} checkingAuth={checkingAuth}>
+                <ProductDetail onAddToCart={handleAddToCart} />
+              </CustomerRoute>
+            }
           />
           <Route
             path="/cart"
             element={
-              <Cart
-                cart={cart}
-                onAddToCart={handleAddToCart}
-                onUpdateQty={handleUpdateQty}
-                onRemoveItem={handleRemoveItem}
-                onClearCart={handleClearCart}
-                onPlaceOrder={handlePlaceOrder}
-              />
+              <CustomerRoute user={user} checkingAuth={checkingAuth}>
+                <Cart
+                  cart={cart}
+                  onAddToCart={handleAddToCart}
+                  onUpdateQty={handleUpdateQty}
+                  onRemoveItem={handleRemoveItem}
+                  onClearCart={handleClearCart}
+                  onPlaceOrder={handlePlaceOrder}
+                />
+              </CustomerRoute>
             }
           />
           <Route
             path="/orders"
-            element={<Orders orders={orders} onReorder={handleReorder} />}
+            element={
+              <CustomerRoute user={user} checkingAuth={checkingAuth}>
+                <Orders orders={orders} onReorder={handleReorder} />
+              </CustomerRoute>
+            }
           />
           <Route
             path="/login"
             element={
-              <Login
-                user={user}
-                onAuthSuccess={handleAuthSuccess}
-                onLogout={handleLogout}
-              />
+              <GuestRoute user={user} checkingAuth={checkingAuth}>
+                <Login
+                  user={user}
+                  onAuthSuccess={handleAuthSuccess}
+                  onLogout={handleLogout}
+                />
+              </GuestRoute>
             }
           />
           <Route
             path="/account"
             element={
-              <Account
+              <ProtectedRoute
                 user={user}
-                orders={orders}
-                cartCount={totalCartItems}
-                onAuthSuccess={handleAuthSuccess}
-                onLogout={handleLogout}
-              />
+                checkingAuth={checkingAuth}
+                allowedRoles={["customer"]}
+              >
+                <Account
+                  user={user}
+                  orders={orders}
+                  cartCount={totalCartItems}
+                  onAuthSuccess={handleAuthSuccess}
+                  onLogout={handleLogout}
+                />
+              </ProtectedRoute>
             }
           />
           <Route
             path="/register"
-            element={<Register onAuthSuccess={handleAuthSuccess} />}
+            element={
+              <GuestRoute user={user} checkingAuth={checkingAuth}>
+                <Register onAuthSuccess={handleAuthSuccess} />
+              </GuestRoute>
+            }
           />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
-      <Footer />
+      {!isAdminUser && <Footer />}
     </div>
   );
 };

@@ -71,6 +71,65 @@ const PAYMENT_OPTIONS = [
   },
 ];
 
+const FREE_DELIVERY_THRESHOLD = 999;
+
+const REGION_BY_FIRST_DIGIT = {
+  "1": {
+    place: "North India",
+    zone: "North Zone",
+    days: "4–6 days",
+    fee: 99,
+  },
+  "2": {
+    place: "UP / North India",
+    zone: "North Zone",
+    days: "4–6 days",
+    fee: 99,
+  },
+  "3": {
+    place: "Gujarat / West India",
+    zone: "West Zone",
+    days: "3–5 days",
+    fee: 89,
+  },
+  "4": {
+    place: "Maharashtra / West India",
+    zone: "West Zone",
+    days: "4–6 days",
+    fee: 99,
+  },
+  "5": {
+    place: "South India",
+    zone: "South Zone",
+    days: "4–6 days",
+    fee: 99,
+  },
+  "6": {
+    place: "South India",
+    zone: "South Zone",
+    days: "4–6 days",
+    fee: 99,
+  },
+  "7": {
+    place: "East / North-East India",
+    zone: "East Zone",
+    days: "5–7 days",
+    fee: 99,
+  },
+  "8": {
+    place: "Bihar / Jharkhand",
+    zone: "East Zone",
+    days: "4–6 days",
+    fee: 99,
+  },
+  "9": {
+    place: "Special Postal Zone",
+    zone: "Special Zone",
+    days: "5–7 days",
+    fee: 99,
+  },
+};
+
 const getItemPrice = (item) =>
   Number(item?.price ?? item?.sellingPrice ?? item?.offerPrice ?? 0) || 0;
 
@@ -78,6 +137,110 @@ const getItemMrp = (item) => {
   const price = getItemPrice(item);
   const mrp = Number(item?.mrp ?? item?.originalPrice ?? price) || price;
   return mrp > price ? mrp : price;
+};
+
+const getAllIndiaDeliveryEstimate = (rawPincode = "", subtotal = 0) => {
+  const pin = String(rawPincode).replace(/\D/g, "").slice(0, 6);
+  const isComplete = pin.length === 6 && !pin.startsWith("0");
+
+  if (!isComplete) {
+    const baseFee = subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : 49;
+    return {
+      pin,
+      isComplete: false,
+      place: "",
+      zone: "All India",
+      daysLabel: "6-digit pincode daalo",
+      fee: baseFee,
+      baseFee,
+    };
+  }
+
+  let matched = {
+    place: `All India (${pin})`,
+    zone: "All India",
+    days: "4–6 days",
+    fee: 99,
+  };
+
+  if (pin.startsWith("380")) {
+    matched = {
+      place: "Ahmedabad",
+      zone: "Ahmedabad Zone",
+      days: "Same-day / 1–2 days",
+      fee: 49,
+    };
+  } else if (pin.startsWith("387")) {
+    matched = {
+      place: "Kheda",
+      zone: "Kheda / Gujarat",
+      days: "1–2 days",
+      fee: 59,
+    };
+  } else if (/^(36|37|38|39)/.test(pin)) {
+    matched = {
+      place: "Gujarat",
+      zone: "Gujarat Zone",
+      days: "2–3 days",
+      fee: 69,
+    };
+  } else if (pin.startsWith("110")) {
+    matched = {
+      place: "New Delhi",
+      zone: "Delhi NCR",
+      days: "3–5 days",
+      fee: 79,
+    };
+  } else if (pin.startsWith("400")) {
+    matched = {
+      place: "Mumbai",
+      zone: "Maharashtra",
+      days: "3–5 days",
+      fee: 79,
+    };
+  } else if (pin.startsWith("560")) {
+    matched = {
+      place: "Bengaluru",
+      zone: "Karnataka",
+      days: "3–5 days",
+      fee: 79,
+    };
+  } else if (pin.startsWith("500")) {
+    matched = {
+      place: "Hyderabad",
+      zone: "Telangana",
+      days: "3–5 days",
+      fee: 79,
+    };
+  } else if (pin.startsWith("600")) {
+    matched = {
+      place: "Chennai",
+      zone: "Tamil Nadu",
+      days: "3–5 days",
+      fee: 79,
+    };
+  } else if (pin.startsWith("700")) {
+    matched = {
+      place: "Kolkata",
+      zone: "West Bengal",
+      days: "4–5 days",
+      fee: 79,
+    };
+  } else if (REGION_BY_FIRST_DIGIT[pin[0]]) {
+    matched = REGION_BY_FIRST_DIGIT[pin[0]];
+  }
+
+  const fee = subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : matched.fee;
+
+  return {
+    pin,
+    isComplete: true,
+    place: matched.place,
+    zone: matched.zone,
+    daysLabel: matched.days,
+    fee,
+    baseFee: matched.fee,
+  };
 };
 
 const Cart = ({
@@ -94,6 +257,7 @@ const Cart = ({
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
+  const [pincode, setPincode] = useState("");
   const [address, setAddress] = useState("");
   const [orderNote, setOrderNote] = useState("");
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_OPTIONS[0].id);
@@ -119,12 +283,15 @@ const Cart = ({
     0
   );
 
+  const deliveryEstimate = getAllIndiaDeliveryEstimate(pincode, subtotal);
   const itemDiscount = Math.max(0, mrpTotal - subtotal);
   const totalSavings = itemDiscount + couponDiscount;
-  const remainingFreeDelivery = Math.max(0, 999 - subtotal);
-  const deliveryProgress = Math.min(100, Math.round((subtotal / 999) * 100));
-  const deliveryFee =
-    fulfillmentMode === "pickup" ? 0 : subtotal >= 999 ? 0 : 49;
+  const remainingFreeDelivery = Math.max(0, FREE_DELIVERY_THRESHOLD - subtotal);
+  const deliveryProgress = Math.min(
+    100,
+    Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100)
+  );
+  const deliveryFee = fulfillmentMode === "pickup" ? 0 : deliveryEstimate.fee;
   const grandTotal = Math.max(0, subtotal - couponDiscount + deliveryFee);
 
   const selectedPaymentMeta =
@@ -185,9 +352,15 @@ const Cart = ({
       setErrorMsg("Naam aur mobile number zaroori hai.");
       return;
     }
-    if (fulfillmentMode === "delivery" && !address.trim()) {
-      setErrorMsg("Delivery ke liye address daalo.");
-      return;
+    if (fulfillmentMode === "delivery") {
+      if (!deliveryEstimate.isComplete) {
+        setErrorMsg("Valid 6-digit delivery pincode daalo.");
+        return;
+      }
+      if (!address.trim()) {
+        setErrorMsg("Delivery ke liye address daalo.");
+        return;
+      }
     }
 
     const order = {
@@ -200,13 +373,21 @@ const Cart = ({
       pickupBranchLabel:
         fulfillmentMode === "pickup" ? selectedBranchObj.label : "",
       pickupSlot: fulfillmentMode === "pickup" ? pickupSlot : "",
+      pincode: fulfillmentMode === "delivery" ? deliveryEstimate.pin : "",
+      deliveryPlace:
+        fulfillmentMode === "delivery" ? deliveryEstimate.place : "",
+      deliveryZone: fulfillmentMode === "delivery" ? deliveryEstimate.zone : "",
+      estimatedDelivery:
+        fulfillmentMode === "delivery"
+          ? deliveryEstimate.daysLabel
+          : pickupSlot,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
       customerEmail: customerEmail.trim(),
       address:
         fulfillmentMode === "pickup"
           ? `${selectedBranchObj.storeName} (${pickupSlot})`
-          : address.trim(),
+          : `${address.trim()} (${deliveryEstimate.place}) - ${deliveryEstimate.pin}`,
       orderNote: orderNote.trim(),
       paymentMethod,
       upiId: selectedPaymentMeta.needsUpiInput ? upiId.trim() : "",
@@ -243,6 +424,13 @@ const Cart = ({
               ₹{Number(orderSuccess.total).toLocaleString("en-IN")}
             </strong>
           </p>
+          {orderSuccess.fulfillmentMode === "delivery" &&
+            orderSuccess.estimatedDelivery && (
+              <p className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg py-1.5 px-3 inline-block">
+                {orderSuccess.deliveryPlace} &bull; Estimated Delivery:{" "}
+                {orderSuccess.estimatedDelivery}
+              </p>
+            )}
           <div className="flex justify-center gap-3 pt-2">
             <Link
               to="/orders"
@@ -317,11 +505,11 @@ const Cart = ({
                     <span className="text-orange-600 font-bold">
                       ₹{remainingFreeDelivery}
                     </span>{" "}
-                    more for FREE delivery
+                    more for FREE All-India delivery
                   </>
                 ) : (
                   <span className="text-emerald-700 font-bold">
-                    FREE Delivery unlocked!
+                    FREE All-India Delivery unlocked!
                   </span>
                 )}
               </p>
@@ -607,7 +795,7 @@ const Cart = ({
                   <span>
                     {fulfillmentMode === "pickup"
                       ? "Store Pickup Fee"
-                      : "Delivery Charges"}
+                      : "All-India Delivery Charges"}
                   </span>
                   <span
                     className={`font-bold tabular-nums ${
@@ -617,6 +805,17 @@ const Cart = ({
                     {deliveryFee === 0 ? "FREE" : `₹${deliveryFee}`}
                   </span>
                 </div>
+
+                {fulfillmentMode === "delivery" && (
+                  <div className="flex justify-between text-[11px] text-gray-600">
+                    <span>Estimated Delivery</span>
+                    <span className="font-bold text-gray-900">
+                      {deliveryEstimate.isComplete
+                        ? `${deliveryEstimate.place} • ${deliveryEstimate.daysLabel}`
+                        : deliveryEstimate.daysLabel}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex justify-between text-[11px] text-gray-500">
                   <span>GST &amp; Store Bill</span>
@@ -755,15 +954,68 @@ const Cart = ({
                   placeholder="Email for Order Receipt (Optional)"
                   className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
                 />
+
                 {fulfillmentMode === "delivery" && (
-                  <textarea
-                    rows="2"
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Delivery Address with Landmark & Pincode *"
-                    className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                  />
+                  <div className="space-y-2 bg-orange-50/40 border border-orange-200/70 rounded-xl p-3">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="delivery-pincode-input"
+                        className="flex items-center gap-1.5 text-[11px] font-extrabold text-gray-800"
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                        <span>All-India Delivery Pincode *</span>
+                      </label>
+                      <input
+                        id="delivery-pincode-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={pincode}
+                        onChange={(e) =>
+                          setPincode(
+                            e.target.value.replace(/\D/g, "").slice(0, 6)
+                          )
+                        }
+                        placeholder="Enter 6-digit Pincode (e.g. 380021, 110001)"
+                        className="w-full px-3 py-2 text-xs sm:text-sm font-bold text-gray-900 bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500 tabular-nums"
+                      />
+                      <p className="text-[11px] text-gray-600">
+                        {deliveryEstimate.isComplete ? (
+                          <>
+                            Location:{" "}
+                            <strong className="text-gray-900">
+                              {deliveryEstimate.place}
+                            </strong>{" "}
+                            &bull; Est. Delivery:{" "}
+                            <strong className="text-emerald-700">
+                              {deliveryEstimate.daysLabel}
+                            </strong>{" "}
+                            &bull; Charge:{" "}
+                            <strong className="text-gray-900">
+                              {deliveryEstimate.fee === 0
+                                ? "FREE"
+                                : `₹${deliveryEstimate.fee}`}
+                            </strong>
+                          </>
+                        ) : (
+                          <span>
+                            6-digit pincode daalte hi jagah, delivery days aur
+                            charge dikhenge.
+                          </span>
+                        )}
+                      </p>
+                    </div>
+
+                    <textarea
+                      rows="2"
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="Full Delivery Address with House/Flat No., Landmark & City *"
+                      className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
                 )}
+
                 <input
                   type="text"
                   value={orderNote}

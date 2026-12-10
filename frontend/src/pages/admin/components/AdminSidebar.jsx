@@ -1,5 +1,5 @@
-import React from "react";
-import { NavLink, useLocation } from "react-router-dom";
+import React, { useState } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
   Package,
@@ -8,10 +8,15 @@ import {
   ShoppingBag,
   Users,
   X,
+  LogOut,
 } from "lucide-react";
+import api from "../../../api/axios";
 
-const AdminSidebar = ({ isOpen, onClose }) => {
+const AdminSidebar = ({ isOpen, onClose, onLogout }) => {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const [loggingOut, setLoggingOut] = useState(false);
+
   const isEditProductRoute = pathname.startsWith("/admin/products/edit");
 
   const navItems = [
@@ -52,6 +57,25 @@ const AdminSidebar = ({ isOpen, onClose }) => {
       isActiveCustom: false,
     },
   ];
+
+  const handleLogoutClick = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      // ignore network error and still clear client session state
+    } finally {
+      if (typeof onLogout === "function") {
+        await onLogout();
+      }
+      if (typeof onClose === "function") {
+        onClose();
+      }
+      setLoggingOut(false);
+      navigate("/login", { replace: true });
+    }
+  };
 
   return (
     <>
@@ -105,9 +129,23 @@ const AdminSidebar = ({ isOpen, onClose }) => {
           </nav>
         </div>
 
-        <div className="p-4 border-t border-gray-800 text-xs text-gray-400">
-          <p className="font-bold text-gray-200">ZD Mobile &amp; Accessories</p>
-          <p className="mt-0.5">Gomtipur, Ahmedabad</p>
+        <div className="p-4 border-t border-gray-800 space-y-3">
+          <button
+            type="button"
+            onClick={handleLogoutClick}
+            disabled={loggingOut}
+            className="sm:hidden w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white text-xs font-extrabold transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span>{loggingOut ? "Logging out..." : "Logout"}</span>
+          </button>
+
+          <div className="text-xs text-gray-400">
+            <p className="font-bold text-gray-200">
+              ZD Mobile &amp; Accessories
+            </p>
+            <p className="mt-0.5">Gomtipur, Ahmedabad</p>
+          </div>
         </div>
       </aside>
     </>

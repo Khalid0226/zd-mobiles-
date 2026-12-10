@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { User, Phone, Mail, MapPin, Lock, ShieldCheck } from "lucide-react";
+import api from "../../api/axios";
 
 const Register = ({ onAuthSuccess }) => {
   const navigate = useNavigate();
@@ -10,8 +11,9 @@ const Register = ({ onAuthSuccess }) => {
   const [cityArea, setCityArea] = useState("Gomtipur, Ahmedabad");
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg("");
 
@@ -20,15 +22,30 @@ const Register = ({ onAuthSuccess }) => {
       return;
     }
 
-    const newUser = {
-      name: name.trim(),
-      phone: phone.trim(),
-      email: email.trim(),
-      address: cityArea.trim() || "Gomtipur, Ahmedabad, Gujarat",
-    };
+    if (password.length < 6) {
+      setErrorMsg("Password kam se kam 6 characters ka hona chahiye.");
+      return;
+    }
 
-    if (onAuthSuccess) onAuthSuccess(newUser);
-    navigate("/shop");
+    try {
+      setLoading(true);
+      const { data } = await api.post("/auth/register", {
+        name: name.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        address: cityArea.trim() || "Gomtipur, Ahmedabad, Gujarat",
+        password,
+      });
+
+      if (onAuthSuccess) onAuthSuccess(data.user);
+      navigate("/shop");
+    } catch (err) {
+      setErrorMsg(
+        err.response?.data?.message || "Account create nahi ho paya."
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -137,9 +154,10 @@ const Register = ({ onAuthSuccess }) => {
 
           <button
             type="submit"
-            className="w-full bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-extrabold py-2.5 rounded-xl shadow-xs transition cursor-pointer"
+            disabled={loading}
+            className="w-full bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold py-2.5 rounded-xl shadow-xs transition cursor-pointer"
           >
-            Create Account
+            {loading ? "Creating Account..." : "Create Account"}
           </button>
 
           <p className="text-center text-xs text-gray-500 pt-1">

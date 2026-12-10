@@ -1,14 +1,23 @@
 import React, { useState, useMemo } from "react";
-import { Link } from "react-router-dom";
-import { Menu, Store, Bell, AlertTriangle, ShoppingBag } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import {
+  Menu,
+  LogOut,
+  Bell,
+  AlertTriangle,
+  ShoppingBag,
+} from "lucide-react";
+import api from "../../../api/axios";
 import {
   getStoredProducts,
   getStoredOrders,
 } from "../../../utils/storeStorage";
 
-const AdminNavbar = ({ onToggleSidebar }) => {
+const AdminNavbar = ({ onToggleSidebar, onLogout }) => {
+  const navigate = useNavigate();
   const [logoError, setLogoError] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const lowStockCount = useMemo(() => {
     try {
@@ -29,6 +38,22 @@ const AdminNavbar = ({ onToggleSidebar }) => {
   }, []);
 
   const totalAlerts = lowStockCount + pendingOrdersCount;
+
+  const handleAdminLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      // ignore network error and still clear client session state
+    } finally {
+      if (typeof onLogout === "function") {
+        await onLogout();
+      }
+      setLoggingOut(false);
+      navigate("/login", { replace: true });
+    }
+  };
 
   return (
     <header className="sticky top-0 z-30 bg-[#131921] text-white border-b border-gray-800 pl-0 pr-3 sm:px-6 h-16 flex items-center justify-between">
@@ -158,14 +183,16 @@ const AdminNavbar = ({ onToggleSidebar }) => {
           <Menu className="w-5 h-5" />
         </button>
 
-        {/* Tablet/Desktop view: Storefront button */}
-        <Link
-          to="/"
-          className="hidden sm:inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg transition"
+        {/* Tablet/Desktop view: Logout button */}
+        <button
+          type="button"
+          onClick={handleAdminLogout}
+          disabled={loggingOut}
+          className="hidden sm:inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg transition cursor-pointer"
         >
-          <Store className="w-4 h-4" />
-          <span>Storefront</span>
-        </Link>
+          <LogOut className="w-4 h-4" />
+          <span>{loggingOut ? "Logging out..." : "Logout"}</span>
+        </button>
       </div>
     </header>
   );
