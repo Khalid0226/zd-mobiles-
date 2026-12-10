@@ -19,6 +19,30 @@ import {
 } from "lucide-react";
 import api from "../../../api/axios";
 
+const ADMIN_PRODUCTS_CACHE_KEY = "zd_admin_products_cache_v1";
+
+const readCachedProducts = () => {
+  try {
+    const raw = sessionStorage.getItem(ADMIN_PRODUCTS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeCachedProducts = (list) => {
+  try {
+    sessionStorage.setItem(
+      ADMIN_PRODUCTS_CACHE_KEY,
+      JSON.stringify(Array.isArray(list) ? list : [])
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
 const COLOR_DOT_MAP = {
   burgundy: "#581c24",
   black: "#27272a",
@@ -324,8 +348,9 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
 };
 
 const Products = () => {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialCached = useMemo(() => readCachedProducts(), []);
+  const [products, setProducts] = useState(initialCached);
+  const [loading, setLoading] = useState(initialCached.length === 0);
   const [deletingId, setDeletingId] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [productSearch, setProductSearch] = useState("");
@@ -346,9 +371,15 @@ const Products = () => {
   }, []);
 
   const fetchProducts = useCallback(
-    async (showRefreshToast = false) => {
-      setLoading(true);
+    async ({ showRefreshToast = false, forceSpinner = false } = {}) => {
+      const hasExistingItems = forceSpinner
+        ? false
+        : readCachedProducts().length > 0;
+      if (!hasExistingItems) {
+        setLoading(true);
+      }
       setErrorMsg("");
+
       try {
         const { data } = await api.get("/admin/products");
         const list = Array.isArray(data?.products)
@@ -357,6 +388,7 @@ const Products = () => {
           ? data
           : [];
         setProducts(list);
+        writeCachedProducts(list);
         if (showRefreshToast) {
           notify("Catalog database se refresh ho gaya.");
         }
@@ -367,7 +399,7 @@ const Products = () => {
             err?.response?.data?.message ||
               "Admin session invalid ya unauthorized hai. Kripya admin se login karein."
           );
-        } else {
+        } else if (!hasExistingItems) {
           setErrorMsg(
             err?.response?.data?.message ||
               "Products load nahi ho paaye. Backend server check karein."
@@ -381,8 +413,11 @@ const Products = () => {
   );
 
   useEffect(() => {
-    fetchProducts(false);
-  }, [fetchProducts]);
+    fetchProducts({
+      showRefreshToast: false,
+      forceSpinner: initialCached.length === 0,
+    });
+  }, [fetchProducts, initialCached.length]);
 
   const openDetailModal = (item, itemId) => {
     const colors = getProductColors(item);
@@ -404,9 +439,13 @@ const Products = () => {
 
     try {
       await api.delete(`/admin/products/${encodeURIComponent(itemId)}`);
-      setProducts((prev) =>
-        prev.filter((item, idx) => getProductId(item, idx) !== itemId)
-      );
+      setProducts((prev) => {
+        const next = prev.filter(
+          (item, idx) => getProductId(item, idx) !== itemId
+        );
+        writeCachedProducts(next);
+        return next;
+      });
       if (selectedProduct && selectedProduct._resolvedId === itemId) {
         setSelectedProduct(null);
       }
@@ -423,7 +462,7 @@ const Products = () => {
 
   const handleRefreshCatalog = () => {
     setSelectedProduct(null);
-    fetchProducts(true);
+    fetchProducts({ showRefreshToast: true, forceSpinner: true });
   };
 
   const filteredProducts = useMemo(() => {
@@ -727,6 +766,7 @@ const Products = () => {
                     </button>
                     <Link
                       to={`/admin/products/edit/${encodeURIComponent(itemId)}`}
+                      state={{ product: item }}
                       className="p-2 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
                       aria-label="Edit product"
                     >
@@ -1151,6 +1191,7 @@ const Products = () => {
                   to={`/admin/products/edit/${encodeURIComponent(
                     selectedProduct._resolvedId
                   )}`}
+                  state={{ product: selectedProduct }}
                   onClick={() => setSelectedProduct(null)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold text-white bg-orange-500 hover:bg-orange-600 transition"
                 >

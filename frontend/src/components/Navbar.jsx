@@ -106,6 +106,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
   };
 
   const firstName = user?.name ? user.name.split(" ")[0] : null;
+  const accountTarget = user ? "/account" : "/login";
   const currentPath = location.pathname;
   const searchParams = new URLSearchParams(location.search);
   const activeCategory = (searchParams.get("category") || "")
@@ -240,7 +241,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             {/* Right: Account, Orders, Cart (Tablet & Desktop) */}
             <div className="hidden md:flex items-center gap-2 sm:gap-4 shrink-0">
               <Link
-                to="/login"
+                to={accountTarget}
                 className="flex items-center gap-1 px-2 py-1 rounded border border-transparent hover:border-gray-600"
               >
                 <div className="text-xs leading-tight">
@@ -373,7 +374,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             <div className="relative w-72 max-w-[80vw] bg-white h-full z-10 flex flex-col shadow-2xl">
               <div className="bg-[#131921] text-white p-4 flex items-center justify-between">
                 <Link
-                  to="/login"
+                  to={accountTarget}
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center gap-2.5 min-w-0"
                 >
@@ -490,7 +491,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
           </button>
 
           <Link
-            to="/login"
+            to={accountTarget}
             onClick={() => setMobileMenuOpen(false)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
               !mobileMenuOpen &&

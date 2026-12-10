@@ -5,7 +5,7 @@ import api from "../../api/axios";
 
 const getRedirectPath = (userData) => {
   const role = String(userData?.role || "").trim().toLowerCase();
-  return role === "admin" ? "/admin" : "/account";
+  return role === "admin" ? "/admin" : "/";
 };
 
 const Login = ({ user, onAuthSuccess }) => {

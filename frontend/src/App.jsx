@@ -71,7 +71,7 @@ const GuestRoute = ({ user, checkingAuth, children }) => {
 
   if (user) {
     const role = String(user.role || "").toLowerCase();
-    return <Navigate to={role === "admin" ? "/admin" : "/account"} replace />;
+    return <Navigate to={role === "admin" ? "/admin" : "/"} replace />;
   }
 
   return children;

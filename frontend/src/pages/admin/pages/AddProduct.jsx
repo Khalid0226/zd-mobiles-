@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useLocation } from "react-router-dom";
 import {
   ArrowLeft,
   Plus,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import api from "../../../api/axios";
 
+const ADMIN_PRODUCTS_CACHE_KEY = "zd_admin_products_cache_v1";
 const emptyImages = ["", "", "", "", "", ""];
 
 const createEmptyVariant = () => ({
@@ -80,20 +81,134 @@ const extractInitialVariants = (found, basePriceNum = 0) => {
   return [createEmptyVariant()];
 };
 
+const normalizeColorImages = (rawColorImages) => {
+  if (!rawColorImages) return {};
+  if (rawColorImages instanceof Map) {
+    return Object.fromEntries(rawColorImages.entries());
+  }
+  if (typeof rawColorImages === "object") {
+    return { ...rawColorImages };
+  }
+  return {};
+};
+
+const mapProductToFormState = (found) => {
+  const existingPrice = Number(found.price ?? found.sellingPrice ?? 0) || 0;
+  const colorsList = Array.isArray(found.colors)
+    ? found.colors.map((c) => String(c).trim()).filter(Boolean)
+    : found.color || found.variant
+    ? [String(found.color || found.variant).trim()]
+    : [];
+
+  return {
+    title: found.title || found.name || "",
+    brand: found.brand || "",
+    category: found.category || "Smartphones",
+    price: String(found.price ?? found.sellingPrice ?? ""),
+    mrp: String(found.mrp ?? found.originalPrice ?? ""),
+    stock: String(found.stock ?? "10"),
+    badge: found.badge || "HOT DEAL",
+    color: found.color || colorsList[0] || "",
+    colorsText: colorsList.join(", "),
+    colorImages: normalizeColorImages(found.colorImages),
+    storage: found.storage || found.ram || "",
+    connectivity: found.connectivity || found.wattage || found.battery || "",
+    warranty: found.warranty || "Brand / Store Warranty Applicable",
+    inTheBox: found.inTheBox || "1 Main Unit, Accessories & GST Invoice",
+    description: found.description || found.desc || "",
+    highlightsText: Array.isArray(found.highlights)
+      ? found.highlights.join("\n")
+      : Array.isArray(found.features)
+      ? found.features.join("\n")
+      : "",
+    variants: extractInitialVariants(found, existingPrice),
+    images: extractInitialImages(found),
+  };
+};
+
+const findProductInCache = (targetId) => {
+  if (!targetId) return null;
+  try {
+    const raw = sessionStorage.getItem(ADMIN_PRODUCTS_CACHE_KEY);
+    if (!raw) return null;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return null;
+    return (
+      list.find(
+        (item, idx) => String(item?._id || item?.id || idx) === targetId
+      ) || null
+    );
+  } catch {
+    return null;
+  }
+};
+
+const updateProductInCache = (savedProduct, targetId = "") => {
+  if (!savedProduct) return;
+  try {
+    const raw = sessionStorage.getItem(ADMIN_PRODUCTS_CACHE_KEY);
+    if (!raw) return;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return;
+    const savedId = String(savedProduct?._id || savedProduct?.id || targetId);
+    const exists = list.some(
+      (item, idx) =>
+        String(item?._id || item?.id || idx) === savedId ||
+        (targetId && String(item?._id || item?.id || idx) === targetId)
+    );
+    const nextList = exists
+      ? list.map((item, idx) => {
+          const itemKey = String(item?._id || item?.id || idx);
+          return itemKey === savedId || (targetId && itemKey === targetId)
+            ? { ...item, ...savedProduct }
+            : item;
+        })
+      : [savedProduct, ...list];
+    sessionStorage.setItem(ADMIN_PRODUCTS_CACHE_KEY, JSON.stringify(nextList));
+  } catch {
+    // Ignore cache write errors
+  }
+};
+
 const AddProduct = () => {
   const { id } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const isEditMode = Boolean(id);
 
-  const [loadingProduct, setLoadingProduct] = useState(false);
+  const decodedId = useMemo(
+    () => (id ? decodeURIComponent(id) : ""),
+    [id]
+  );
+
+  const initialEditProduct = useMemo(() => {
+    if (!isEditMode) return null;
+    const stateProd = location.state?.product;
+    if (
+      stateProd &&
+      (!decodedId ||
+        String(stateProd?._id || stateProd?.id || "") === decodedId)
+    ) {
+      return stateProd;
+    }
+    return findProductInCache(decodedId);
+  }, [isEditMode, location.state, decodedId]);
+
+  const [loadingProduct, setLoadingProduct] = useState(
+    Boolean(isEditMode && !initialEditProduct)
+  );
   const [submitting, setSubmitting] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [formData, setFormData] = useState({
-    ...initialFormState,
-    variants: [createEmptyVariant()],
-    images: [...emptyImages],
-  });
+  const [formData, setFormData] = useState(() =>
+    initialEditProduct
+      ? mapProductToFormState(initialEditProduct)
+      : {
+          ...initialFormState,
+          variants: [createEmptyVariant()],
+          images: [...emptyImages],
+        }
+  );
 
   useEffect(() => {
     let active = true;
@@ -112,17 +227,29 @@ const AddProduct = () => {
       };
     }
 
-    const loadProductForEdit = async () => {
-      setLoadingProduct(true);
+    const cachedOrState = initialEditProduct;
+    if (cachedOrState) {
       setNotFound(false);
+      setLoadingProduct(false);
+      setFormData(mapProductToFormState(cachedOrState));
+    } else {
+      setLoadingProduct(true);
+    }
+
+    const loadProductForEdit = async () => {
       try {
-        const targetId = decodeURIComponent(id || "");
         let found = null;
 
         try {
-          const { data } = await api.get(`/products/${targetId}`);
+          const { data } = await api.get(`/products/${decodedId}`);
           found = data?.product || data?.data || data || null;
-          if (found && !found._id && !found.id && !found.title && !found.name) {
+          if (
+            found &&
+            !found._id &&
+            !found.id &&
+            !found.title &&
+            !found.name
+          ) {
             found = null;
           }
         } catch {
@@ -134,60 +261,28 @@ const AddProduct = () => {
             : [];
           found =
             list.find(
-              (item, idx) => String(item?._id || item?.id || idx) === targetId
+              (item, idx) => String(item?._id || item?.id || idx) === decodedId
             ) || null;
         }
 
         if (!active) return;
 
         if (!found) {
-          setNotFound(true);
+          if (!cachedOrState) {
+            setNotFound(true);
+          }
           return;
         }
 
-        const existingPrice =
-          Number(found.price ?? found.sellingPrice ?? 0) || 0;
-        const colorsList = Array.isArray(found.colors)
-          ? found.colors.map((c) => String(c).trim()).filter(Boolean)
-          : found.color || found.variant
-          ? [String(found.color || found.variant).trim()]
-          : [];
-
-        setFormData({
-          title: found.title || found.name || "",
-          brand: found.brand || "",
-          category: found.category || "Smartphones",
-          price: String(found.price ?? found.sellingPrice ?? ""),
-          mrp: String(found.mrp ?? found.originalPrice ?? ""),
-          stock: String(found.stock ?? "10"),
-          badge: found.badge || "HOT DEAL",
-          color: found.color || colorsList[0] || "",
-          colorsText: colorsList.join(", "),
-          colorImages:
-            found.colorImages && typeof found.colorImages === "object"
-              ? { ...found.colorImages }
-              : {},
-          storage: found.storage || found.ram || "",
-          connectivity:
-            found.connectivity || found.wattage || found.battery || "",
-          warranty: found.warranty || "Brand / Store Warranty Applicable",
-          inTheBox:
-            found.inTheBox || "1 Main Unit, Accessories & GST Invoice",
-          description: found.description || found.desc || "",
-          highlightsText: Array.isArray(found.highlights)
-            ? found.highlights.join("\n")
-            : Array.isArray(found.features)
-            ? found.features.join("\n")
-            : "",
-          variants: extractInitialVariants(found, existingPrice),
-          images: extractInitialImages(found),
-        });
+        setNotFound(false);
+        setFormData(mapProductToFormState(found));
+        updateProductInCache(found, decodedId);
       } catch (err) {
         if (!active) return;
         const status = err?.response?.status;
-        if (status === 404) {
+        if (status === 404 && !cachedOrState) {
           setNotFound(true);
-        } else {
+        } else if (!cachedOrState) {
           setErrorMsg(
             err?.response?.data?.message ||
               "Product detail load nahi ho payi. Kripya session check karein."
@@ -205,7 +300,7 @@ const AddProduct = () => {
     return () => {
       active = false;
     };
-  }, [id, isEditMode]);
+  }, [decodedId, isEditMode, initialEditProduct]);
 
   const liveColorList = useMemo(() => {
     return Array.from(
@@ -411,10 +506,21 @@ const AddProduct = () => {
 
     try {
       if (isEditMode) {
-        const targetId = decodeURIComponent(id || "");
-        await api.put(`/admin/products/${targetId}`, payload);
+        const { data } = await api.put(
+          `/admin/products/${decodedId}`,
+          payload
+        );
+        updateProductInCache(
+          data?.product || { ...payload, _id: decodedId },
+          decodedId
+        );
       } else {
-        await api.post("/admin/products", payload);
+        const { data } = await api.post("/admin/products", payload);
+        if (data?.product) {
+          updateProductInCache(data.product);
+        } else {
+          sessionStorage.removeItem(ADMIN_PRODUCTS_CACHE_KEY);
+        }
       }
       navigate("/admin/products", { replace: true });
     } catch (err) {
