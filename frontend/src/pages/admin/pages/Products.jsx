@@ -34,7 +34,8 @@ const fallbackGalleryPool = [
 ];
 
 const COLOR_DOT_MAP = {
-  black: "#111827",
+  burgundy: "#581c24",
+  black: "#27272a",
   "onyx black": "#18181b",
   "midnight black": "#0f172a",
   white: "#f8fafc",
@@ -75,19 +76,27 @@ const getProductColors = (item) => {
   const list = Array.isArray(item.colors)
     ? item.colors.map((c) => String(c).trim()).filter(Boolean)
     : typeof item.colors === "string"
-    ? item.colors.split(",").map((c) => c.trim()).filter(Boolean)
+    ? item.colors
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean)
     : [];
   const primary = item.color ? String(item.color).trim() : "";
   return Array.from(new Set([primary, ...list].filter(Boolean)));
 };
 
-const getProductVariants = (item, basePrice = 0) => {
+const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 10) => {
   if (!item || !Array.isArray(item.variants)) return [];
   return item.variants
     .map((v) => {
       if (!v) return null;
       if (typeof v === "string") {
-        return { label: v.trim(), priceDelta: 0 };
+        return {
+          label: v.trim(),
+          priceDelta: 0,
+          mrp: baseMrp,
+          inStock: stockVal > 0,
+        };
       }
       const label = String(v.label || v.name || "").trim();
       if (!label) return null;
@@ -97,7 +106,26 @@ const getProductVariants = (item, basePrice = 0) => {
           : v.price !== undefined && v.price !== ""
           ? (Number(v.price) || 0) - basePrice
           : 0;
-      return { label, priceDelta: delta };
+      const vMrp =
+        v.mrp !== undefined && v.mrp !== ""
+          ? Number(v.mrp) || 0
+          : baseMrp > basePrice
+          ? Math.max(0, baseMrp + delta)
+          : 0;
+      const vStock =
+        v.stock !== undefined && v.stock !== ""
+          ? Number(v.stock)
+          : v.inStock !== undefined
+          ? Boolean(v.inStock)
+            ? stockVal
+            : 0
+          : stockVal;
+      return {
+        label,
+        priceDelta: delta,
+        mrp: vMrp,
+        inStock: vStock > 0,
+      };
     })
     .filter(Boolean);
 };
@@ -216,7 +244,7 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
   }
 
   const colors = getProductColors(item);
-  const variants = getProductVariants(item, priceVal);
+  const variants = getProductVariants(item, priceVal, mrpVal, stockVal);
 
   pushRow("Product ID / SKU", resolvedId);
   pushRow("Brand", item?.brand || "ZD Store");
@@ -230,18 +258,10 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
     pushRow(
       "Variants",
       variants
-        .map(
-          (v) =>
-            `${v.label}${
-              v.priceDelta !== 0
-                ? ` (${
-                    v.priceDelta > 0
-                      ? `+₹${v.priceDelta}`
-                      : `-₹${Math.abs(v.priceDelta)}`
-                  })`
-                : ""
-            }`
-        )
+        .map((v) => {
+          const vPrice = Math.max(0, priceVal + Number(v.priceDelta || 0));
+          return `${v.label} (₹${vPrice.toLocaleString("en-IN")})`;
+        })
         .join(" | ")
     );
   }
@@ -389,28 +409,38 @@ const Products = () => {
   const baseSelectedPrice = selectedProduct
     ? getProductPrice(selectedProduct)
     : 0;
+  const baseSelectedMrp = selectedProduct
+    ? getProductMrp(selectedProduct, baseSelectedPrice)
+    : 0;
+  const selectedStock = selectedProduct
+    ? Number(selectedProduct.stock ?? 10)
+    : 0;
+
   const modalVariants = useMemo(
     () =>
       selectedProduct
-        ? getProductVariants(selectedProduct, baseSelectedPrice)
+        ? getProductVariants(
+            selectedProduct,
+            baseSelectedPrice,
+            baseSelectedMrp,
+            selectedStock
+          )
         : [],
-    [selectedProduct, baseSelectedPrice]
+    [selectedProduct, baseSelectedPrice, baseSelectedMrp, selectedStock]
   );
+
   const activeVariant = modalVariants[modalSelectedVariantIdx] || null;
   const selectedPrice = Math.max(
     0,
     baseSelectedPrice + Number(activeVariant?.priceDelta || 0)
   );
-  const selectedMrp = selectedProduct
-    ? getProductMrp(selectedProduct, baseSelectedPrice)
-    : 0;
+  const selectedMrp = activeVariant?.mrp
+    ? Number(activeVariant.mrp)
+    : baseSelectedMrp;
   const discountPct =
     selectedMrp > selectedPrice && selectedMrp > 0
       ? Math.round(((selectedMrp - selectedPrice) / selectedMrp) * 100)
       : 0;
-  const selectedStock = selectedProduct
-    ? Number(selectedProduct.stock ?? 10)
-    : 0;
 
   const modalColors = useMemo(
     () => (selectedProduct ? getProductColors(selectedProduct) : []),
@@ -731,7 +761,7 @@ const Products = () => {
                   )}
                 </div>
 
-                {/* Right: Title, Rating, Price, Colours, Variants, Service Badges */}
+                {/* Right: Title, Rating, Price, Amazon-Style Swipes, Service Badges */}
                 <div className="lg:col-span-7 space-y-4">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -771,6 +801,116 @@ const Products = () => {
                       </span>
                     </div>
                   </div>
+
+                  {/* Amazon Mobile Style: Tall Colour Cards + Tall Variant/Size Cards (1-Line Horizontal Swipe) */}
+                  {(modalColors.length > 0 || modalVariants.length > 0) && (
+                    <div className="space-y-4">
+                      {modalColors.length > 0 && (
+                        <div className="space-y-2">
+                          <p className="text-sm font-medium text-gray-900">
+                            Colour:{" "}
+                            <span className="font-bold">
+                              {modalSelectedColor}
+                            </span>
+                          </p>
+
+                          <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            {modalColors.map((cName) => {
+                              const active = modalSelectedColor === cName;
+                              return (
+                                <button
+                                  key={cName}
+                                  type="button"
+                                  onClick={() => handleSelectModalColor(cName)}
+                                  className={`snap-start shrink-0 w-[132px] h-[142px] p-3 rounded-xl border-2 text-left flex flex-col justify-between transition cursor-pointer ${
+                                    active
+                                      ? "border-sky-700 bg-sky-50/40 text-gray-900"
+                                      : "border-gray-300 bg-white text-gray-800 hover:border-gray-400"
+                                  }`}
+                                >
+                                  <div className="flex-1 flex items-center justify-center">
+                                    <span
+                                      style={{
+                                        backgroundColor: getColorSwatch(cName),
+                                      }}
+                                      className="w-16 h-16 rounded-full border border-black/15 shadow-inner shrink-0"
+                                    />
+                                  </div>
+                                  <span className="text-xs font-bold text-gray-900 leading-tight line-clamp-2 pt-1">
+                                    {cName}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {modalVariants.length > 0 && (
+                        <div className="space-y-2">
+                          <p className="text-sm font-medium text-gray-900">
+                            Size / RAM &amp; Storage:{" "}
+                            <span className="font-bold">
+                              {activeVariant?.label || ""}
+                            </span>
+                          </p>
+
+                          <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            {modalVariants.map((v, idx) => {
+                              const isSelected = modalSelectedVariantIdx === idx;
+                              const vPrice = Math.max(
+                                0,
+                                baseSelectedPrice + Number(v.priceDelta || 0)
+                              );
+                              const vMrp =
+                                v.mrp && Number(v.mrp) > vPrice
+                                  ? Number(v.mrp)
+                                  : 0;
+                              return (
+                                <button
+                                  key={`${v.label}_${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setModalSelectedVariantIdx(idx)
+                                  }
+                                  className={`snap-start shrink-0 w-[144px] min-h-[124px] p-3 rounded-xl border-2 text-left flex flex-col justify-between gap-1.5 transition cursor-pointer ${
+                                    isSelected
+                                      ? "border-sky-700 bg-sky-50/40 text-gray-900"
+                                      : "border-gray-300 bg-white text-gray-800 hover:border-gray-400"
+                                  }`}
+                                >
+                                  <span className="text-xs font-bold text-gray-900 leading-snug line-clamp-2">
+                                    {v.label}
+                                  </span>
+
+                                  <div className="space-y-0.5">
+                                    <p className="text-sm font-extrabold text-gray-900 tabular-nums leading-tight">
+                                      ₹{vPrice.toLocaleString("en-IN")}
+                                    </p>
+                                    {vMrp > 0 && (
+                                      <p className="text-[11px] text-gray-500 line-through tabular-nums leading-tight">
+                                        ₹{vMrp.toLocaleString("en-IN")}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <span
+                                    className={`text-xs font-semibold leading-tight ${
+                                      v.inStock
+                                        ? "text-emerald-700"
+                                        : "text-red-600"
+                                    }`}
+                                  >
+                                    {v.inStock ? "In stock" : "Out of stock"}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Price & Stock Block */}
                   <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-2">
@@ -819,98 +959,6 @@ const Products = () => {
                       </span>
                     </div>
                   </div>
-
-                  {/* 1-Line Swipeable Colours & Variants */}
-                  {(modalColors.length > 0 || modalVariants.length > 0) && (
-                    <div className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-3">
-                      {modalColors.length > 0 && (
-                        <div className="space-y-1.5">
-                          <p className="text-[11px] font-black uppercase tracking-wider text-gray-500">
-                            Colour:{" "}
-                            <span className="text-gray-900">
-                              {modalSelectedColor}
-                            </span>
-                          </p>
-                          <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                            {modalColors.map((cName) => {
-                              const active = modalSelectedColor === cName;
-                              const thumb =
-                                selectedProduct?.colorImages?.[cName];
-                              return (
-                                <button
-                                  key={cName}
-                                  type="button"
-                                  onClick={() => handleSelectModalColor(cName)}
-                                  className={`snap-start shrink-0 inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                                    active
-                                      ? "border-orange-500 bg-orange-50 text-gray-900 ring-1 ring-orange-400"
-                                      : "border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100"
-                                  }`}
-                                >
-                                  {thumb ? (
-                                    <img
-                                      src={thumb}
-                                      alt={cName}
-                                      className="w-4 h-4 rounded object-cover border border-black/10 shrink-0"
-                                    />
-                                  ) : (
-                                    <span
-                                      style={{
-                                        backgroundColor: getColorSwatch(cName),
-                                      }}
-                                      className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
-                                    />
-                                  )}
-                                  <span>{cName}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {modalVariants.length > 0 && (
-                        <div className="space-y-1.5 pt-2 border-t border-gray-100">
-                          <p className="text-[11px] font-black uppercase tracking-wider text-gray-500">
-                            RAM &amp; Storage / Variants:{" "}
-                            <span className="text-gray-900">
-                              {activeVariant?.label || ""}
-                            </span>
-                          </p>
-                          <div className="flex flex-nowrap items-stretch gap-2 overflow-x-auto pb-1 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                            {modalVariants.map((v, idx) => {
-                              const isSelected = modalSelectedVariantIdx === idx;
-                              const variantPrice = Math.max(
-                                0,
-                                baseSelectedPrice + Number(v.priceDelta || 0)
-                              );
-                              return (
-                                <button
-                                  key={`${v.label}_${idx}`}
-                                  type="button"
-                                  onClick={() =>
-                                    setModalSelectedVariantIdx(idx)
-                                  }
-                                  className={`snap-start shrink-0 min-w-[128px] px-3 py-2 rounded-lg border text-left flex flex-col justify-between gap-0.5 transition cursor-pointer ${
-                                    isSelected
-                                      ? "border-orange-500 bg-orange-50 text-gray-900 ring-1 ring-orange-400"
-                                      : "border-gray-200 bg-gray-50 text-gray-800 hover:bg-gray-100"
-                                  }`}
-                                >
-                                  <span className="text-xs font-extrabold whitespace-nowrap">
-                                    {v.label}
-                                  </span>
-                                  <span className="text-[11px] font-bold text-orange-600 tabular-nums whitespace-nowrap">
-                                    ₹{variantPrice.toLocaleString("en-IN")}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
 
                   {/* Service / Trust Strip */}
                   <div className="grid grid-cols-3 gap-2 text-center">

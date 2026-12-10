@@ -7,7 +7,6 @@ import {
   ShoppingBag,
   Store,
   Truck,
-  ShieldCheck,
   CheckCircle2,
   ArrowRight,
   Tag,
@@ -20,8 +19,26 @@ import {
   Banknote,
   Building2,
   Receipt,
+  MapPin,
 } from "lucide-react";
 import { mockProducts } from "../data/mockProducts";
+
+const PICKUP_BRANCHES = [
+  {
+    id: "gomtipur",
+    label: "Gomtipur Branch, Ahmedabad",
+    shortLabel: "Gomtipur Pickup",
+    storeName: "ZD Mobile Store, Gomtipur (Ahmedabad)",
+    address: "Gomtipur, Ahmedabad, Gujarat",
+  },
+  {
+    id: "kheda",
+    label: "Kheda Branch",
+    shortLabel: "Kheda Pickup",
+    storeName: "ZD Mobile Store, Kheda",
+    address: "Kheda, Gujarat",
+  },
+];
 
 const PAYMENT_OPTIONS = [
   {
@@ -54,6 +71,15 @@ const PAYMENT_OPTIONS = [
   },
 ];
 
+const getItemPrice = (item) =>
+  Number(item?.price ?? item?.sellingPrice ?? item?.offerPrice ?? 0) || 0;
+
+const getItemMrp = (item) => {
+  const price = getItemPrice(item);
+  const mrp = Number(item?.mrp ?? item?.originalPrice ?? price) || price;
+  return mrp > price ? mrp : price;
+};
+
 const Cart = ({
   cart = [],
   onUpdateQty,
@@ -63,6 +89,7 @@ const Cart = ({
   onPlaceOrder,
 }) => {
   const [fulfillmentMode, setFulfillmentMode] = useState("pickup");
+  const [pickupBranch, setPickupBranch] = useState(PICKUP_BRANCHES[0].id);
   const [pickupSlot, setPickupSlot] = useState("Within 1 Hour (Express)");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -79,16 +106,16 @@ const Cart = ({
   const [orderSuccess, setOrderSuccess] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
 
+  const selectedBranchObj =
+    PICKUP_BRANCHES.find((b) => b.id === pickupBranch) || PICKUP_BRANCHES[0];
+
   const totalItems = cart.reduce((sum, item) => sum + Number(item.qty || 1), 0);
   const subtotal = cart.reduce(
-    (sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1),
+    (sum, item) => sum + getItemPrice(item) * Number(item.qty || 1),
     0
   );
   const mrpTotal = cart.reduce(
-    (sum, item) =>
-      sum +
-      Number(item.mrp && item.mrp > item.price ? item.mrp : item.price || 0) *
-        Number(item.qty || 1),
+    (sum, item) => sum + getItemMrp(item) * Number(item.qty || 1),
     0
   );
 
@@ -126,7 +153,14 @@ const Cart = ({
 
   const handleQuickAdd = (product) => {
     if (!onAddToCart) return;
-    onAddToCart(product, 1);
+    onAddToCart(
+      {
+        ...product,
+        price: getItemPrice(product),
+        mrp: getItemMrp(product),
+      },
+      1
+    );
     setAddedId(product._id);
     setTimeout(() => setAddedId(null), 1500);
   };
@@ -152,7 +186,7 @@ const Cart = ({
       return;
     }
     if (fulfillmentMode === "delivery" && !address.trim()) {
-      setErrorMsg("Ahmedabad delivery ke liye address daalo.");
+      setErrorMsg("Delivery ke liye address daalo.");
       return;
     }
 
@@ -162,13 +196,16 @@ const Cart = ({
       items: cart,
       totalItems,
       fulfillmentMode,
+      pickupBranch: fulfillmentMode === "pickup" ? selectedBranchObj.id : "",
+      pickupBranchLabel:
+        fulfillmentMode === "pickup" ? selectedBranchObj.label : "",
       pickupSlot: fulfillmentMode === "pickup" ? pickupSlot : "",
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
       customerEmail: customerEmail.trim(),
       address:
         fulfillmentMode === "pickup"
-          ? `ZD Mobile Store, Gomtipur (${pickupSlot})`
+          ? `${selectedBranchObj.storeName} (${pickupSlot})`
           : address.trim(),
       orderNote: orderNote.trim(),
       paymentMethod,
@@ -280,11 +317,11 @@ const Cart = ({
                     <span className="text-orange-600 font-bold">
                       ₹{remainingFreeDelivery}
                     </span>{" "}
-                    more for FREE Ahmedabad delivery
+                    more for FREE delivery
                   </>
                 ) : (
                   <span className="text-emerald-700 font-bold">
-                    FREE Ahmedabad Delivery unlocked!
+                    FREE Delivery unlocked!
                   </span>
                 )}
               </p>
@@ -303,6 +340,9 @@ const Cart = ({
           <div className="lg:col-span-7 xl:col-span-8 space-y-4">
             {cart.map((item) => {
               const qty = Number(item.qty || 1);
+              const unitPrice = getItemPrice(item);
+              const unitMrp = getItemMrp(item);
+
               return (
                 <div
                   key={item._id}
@@ -332,11 +372,11 @@ const Cart = ({
 
                     <div className="flex items-baseline gap-2 mt-1">
                       <span className="text-base font-black text-gray-900">
-                        ₹{Number(item.price).toLocaleString("en-IN")}
+                        ₹{unitPrice.toLocaleString("en-IN")}
                       </span>
-                      {item.mrp > item.price && (
+                      {unitMrp > unitPrice && (
                         <span className="text-xs text-gray-400 line-through">
-                          ₹{Number(item.mrp).toLocaleString("en-IN")}
+                          ₹{unitMrp.toLocaleString("en-IN")}
                         </span>
                       )}
                     </div>
@@ -384,7 +424,7 @@ const Cart = ({
                   </div>
 
                   <div className="sm:text-right font-black text-gray-900 text-sm sm:text-base">
-                    ₹{(Number(item.price) * qty).toLocaleString("en-IN")}
+                    ₹{(unitPrice * qty).toLocaleString("en-IN")}
                   </div>
                 </div>
               );
@@ -397,38 +437,41 @@ const Cart = ({
                   Frequently Bought Together
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {quickAddons.map((addon) => (
-                    <div
-                      key={addon._id}
-                      className="border border-gray-200 rounded-lg p-2.5 flex flex-col justify-between"
-                    >
-                      <div>
-                        <img
-                          src={addon.image}
-                          alt={addon.title}
-                          className="w-full h-24 object-contain bg-gray-50 rounded p-1.5 mb-2"
-                        />
-                        <p className="text-xs font-bold text-gray-900 line-clamp-2">
-                          {addon.title}
-                        </p>
-                        <p className="text-xs font-black text-gray-900 mt-1">
-                          ₹{Number(addon.price).toLocaleString("en-IN")}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleQuickAdd(addon)}
-                        className={`mt-2 w-full text-[11px] font-bold py-1.5 rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
-                          addedId === addon._id
-                            ? "bg-emerald-600 text-white"
-                            : "bg-orange-500 hover:bg-orange-600 text-white"
-                        }`}
+                  {quickAddons.map((addon) => {
+                    const addonPrice = getItemPrice(addon);
+                    return (
+                      <div
+                        key={addon._id}
+                        className="border border-gray-200 rounded-lg p-2.5 flex flex-col justify-between"
                       >
-                        <ShoppingCart className="w-3 h-3" />
-                        {addedId === addon._id ? "Added" : "Add"}
-                      </button>
-                    </div>
-                  ))}
+                        <div>
+                          <img
+                            src={addon.image}
+                            alt={addon.title}
+                            className="w-full h-24 object-contain bg-gray-50 rounded p-1.5 mb-2"
+                          />
+                          <p className="text-xs font-bold text-gray-900 line-clamp-2">
+                            {addon.title}
+                          </p>
+                          <p className="text-xs font-black text-gray-900 mt-1 tabular-nums">
+                            ₹{addonPrice.toLocaleString("en-IN")}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickAdd(addon)}
+                          className={`mt-2 w-full text-[11px] font-bold py-1.5 rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
+                            addedId === addon._id
+                              ? "bg-emerald-600 text-white"
+                              : "bg-orange-500 hover:bg-orange-600 text-white"
+                          }`}
+                        >
+                          <ShoppingCart className="w-3 h-3" />
+                          {addedId === addon._id ? "Added" : "Add"}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -446,7 +489,7 @@ const Cart = ({
                       className="flex items-center justify-between border border-gray-200 rounded-lg p-2.5 text-xs"
                     >
                       <span className="font-bold text-gray-800 truncate pr-2">
-                        {s.title} — ₹{Number(s.price).toLocaleString("en-IN")}
+                        {s.title} — ₹{getItemPrice(s).toLocaleString("en-IN")}
                       </span>
                       <button
                         type="button"
@@ -618,7 +661,7 @@ const Cart = ({
                       : "border-gray-200 text-gray-700 hover:bg-gray-50"
                   }`}
                 >
-                  <Store className="w-3.5 h-3.5" /> Gomtipur Pickup
+                  <Store className="w-3.5 h-3.5" /> Store Pickup
                 </button>
                 <button
                   type="button"
@@ -634,21 +677,59 @@ const Cart = ({
               </div>
 
               {fulfillmentMode === "pickup" && (
-                <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-orange-600 shrink-0" />
-                  <select
-                    value={pickupSlot}
-                    onChange={(e) => setPickupSlot(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500"
-                  >
-                    <option value="Within 1 Hour (Express)">
-                      Within 1 Hour (Express)
-                    </option>
-                    <option value="Evening (5 PM - 8 PM)">
-                      Evening (5 PM - 8 PM)
-                    </option>
-                    <option value="Before Closing">Before Closing</option>
-                  </select>
+                <div className="space-y-2 bg-orange-50/50 border border-orange-200/70 rounded-xl p-3">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="pickup-branch-dropdown"
+                      className="flex items-center gap-1.5 text-[11px] font-extrabold text-gray-800"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                      <span>Select Pickup Branch</span>
+                    </label>
+                    <select
+                      id="pickup-branch-dropdown"
+                      value={pickupBranch}
+                      onChange={(e) => setPickupBranch(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-bold text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                    >
+                      {PICKUP_BRANCHES.map((branch) => (
+                        <option key={branch.id} value={branch.id}>
+                          {branch.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="pickup-slot-dropdown"
+                      className="flex items-center gap-1.5 text-[11px] font-bold text-gray-700"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                      <span>Pickup Time Slot</span>
+                    </label>
+                    <select
+                      id="pickup-slot-dropdown"
+                      value={pickupSlot}
+                      onChange={(e) => setPickupSlot(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-semibold text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                    >
+                      <option value="Within 1 Hour (Express)">
+                        Within 1 Hour (Express)
+                      </option>
+                      <option value="Evening (5 PM - 8 PM)">
+                        Evening (5 PM - 8 PM)
+                      </option>
+                      <option value="Before Closing">Before Closing</option>
+                    </select>
+                  </div>
+
+                  <p className="text-[11px] text-gray-600">
+                    Selected Store:{" "}
+                    <strong className="text-gray-900">
+                      {selectedBranchObj.label}
+                    </strong>
+                  </p>
                 </div>
               )}
 
@@ -679,7 +760,7 @@ const Cart = ({
                     rows="2"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Ahmedabad Delivery Address with Landmark & Pincode *"
+                    placeholder="Delivery Address with Landmark & Pincode *"
                     className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
                   />
                 )}
@@ -763,18 +844,10 @@ const Cart = ({
 
             <button
               type="submit"
-              className="w-full bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl shadow-sm transition cursor-pointer"
+              className="w-full bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl shadow-sm transition cursor-pointer tabular-nums"
             >
               Place Order &bull; ₹{grandTotal.toLocaleString("en-IN")}
             </button>
-
-            <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
-              <ShieldCheck className="w-4 h-4 text-orange-600 shrink-0" />
-              <span>
-                Genuine stock &amp; GST invoice from ZD Mobile &amp;
-                Accessories
-              </span>
-            </div>
           </form>
         </div>
       </div>

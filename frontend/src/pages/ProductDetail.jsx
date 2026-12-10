@@ -26,13 +26,15 @@ const fallbackGalleryPool = [
 ];
 
 const COLOR_DOT_MAP = {
-  black: "#111827",
+  burgundy: "#581c24",
+  black: "#27272a",
   "onyx black": "#18181b",
   "midnight black": "#0f172a",
   white: "#f8fafc",
   silver: "#cbd5e1",
   titanium: "#71717a",
   blue: "#2563eb",
+  "deep blue": "#1d4ed8",
   ultramarine: "#3b82f6",
   green: "#16a34a",
   teal: "#0d9488",
@@ -46,6 +48,14 @@ const COLOR_DOT_MAP = {
   gray: "#6b7280",
 };
 
+const ZOOM_SCALE = 2.4;
+
+const formatSpecLabel = (key) =>
+  String(key || "")
+    .replace(/([A-Z])/g, " $1")
+    .replace(/[_-]+/g, " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+
 const getColorSwatch = (label = "") => {
   const lower = String(label).toLowerCase();
   for (const [key, hex] of Object.entries(COLOR_DOT_MAP)) {
@@ -54,13 +64,141 @@ const getColorSwatch = (label = "") => {
   return "#ea580c";
 };
 
-const ZOOM_SCALE = 2.4;
+const extractColorFromTitle = (title = "") => {
+  const match = String(title).match(
+    /\(([^,)]+),\s*(?:[^)]*(?:GB|TB|RAM|ROM)[^)]*)\)/i
+  );
+  if (match && match[1]) return match[1].trim();
+  return "";
+};
 
-const formatSpecLabel = (key) =>
-  String(key || "")
-    .replace(/([A-Z])/g, " $1")
-    .replace(/[_-]+/g, " ")
-    .replace(/^\w/, (c) => c.toUpperCase());
+const extractStorageFromTitle = (title = "") => {
+  const match = String(title).match(
+    /\([^,)]*,\s*([^)]*(?:GB|TB|RAM|ROM)[^)]*)\)/i
+  );
+  if (match && match[1]) return match[1].trim();
+  return "";
+};
+
+const getProductColors = (product) => {
+  if (!product) return [];
+  const list = Array.isArray(product.colors)
+    ? product.colors.map((c) => String(c).trim()).filter(Boolean)
+    : typeof product.colors === "string"
+    ? product.colors
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean)
+    : [];
+
+  const titleColor = extractColorFromTitle(product.title || product.name || "");
+  const primary = product.color
+    ? String(product.color).trim()
+    : titleColor;
+
+  const defaults = [
+    "Onyx Black",
+    "Midnight Black",
+    "Titanium Silver",
+    "Deep Blue",
+  ];
+
+  const merged = [primary, ...list, ...defaults].filter(Boolean);
+  return Array.from(new Set(merged)).slice(0, 6);
+};
+
+const getProductVariants = (product, basePrice = 0, baseMrp = 0, stockVal = 10) => {
+  if (!product) return [];
+
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    return product.variants
+      .map((v) => {
+        if (!v) return null;
+        if (typeof v === "string") {
+          return {
+            label: v.trim(),
+            priceDelta: 0,
+            mrp: baseMrp,
+            inStock: stockVal > 0,
+          };
+        }
+        const label = String(v.label || v.name || "").trim();
+        if (!label) return null;
+        const delta =
+          v.priceDelta !== undefined && v.priceDelta !== ""
+            ? Number(v.priceDelta) || 0
+            : v.price !== undefined && v.price !== ""
+            ? (Number(v.price) || 0) - basePrice
+            : 0;
+        const vMrp =
+          v.mrp !== undefined && v.mrp !== ""
+            ? Number(v.mrp) || 0
+            : baseMrp > basePrice
+            ? Math.max(0, baseMrp + delta)
+            : 0;
+        const vStock =
+          v.stock !== undefined && v.stock !== ""
+            ? Number(v.stock)
+            : v.inStock !== undefined
+            ? Boolean(v.inStock)
+              ? stockVal
+              : 0
+            : stockVal;
+        return {
+          label,
+          priceDelta: delta,
+          mrp: vMrp,
+          inStock: vStock > 0,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  const category = String(product.category || "").toLowerCase();
+  const titleStr = String(product.title || product.name || "");
+  const titleStorage = extractStorageFromTitle(titleStr);
+  const explicitStorage =
+    product.storage || product.ram || titleStorage || "";
+
+  const isPhoneOrStorage =
+    category.includes("phone") ||
+    category.includes("mobile") ||
+    category.includes("tablet") ||
+    category.includes("laptop") ||
+    Boolean(explicitStorage);
+
+  if (!isPhoneOrStorage) {
+    return [];
+  }
+
+  const primaryLabel = explicitStorage || "8GB RAM, 256GB Storage";
+  const secondaryLabel =
+    primaryLabel === "8GB RAM, 128GB Storage"
+      ? "8GB RAM, 256GB Storage"
+      : "8GB RAM, 128GB Storage";
+  const thirdLabel =
+    primaryLabel === "12GB RAM, 512GB Storage"
+      ? "16GB RAM, 1TB Storage"
+      : "12GB RAM, 512GB Storage";
+
+  const deltaFor = (lbl) => {
+    if (lbl === primaryLabel) return 0;
+    if (lbl.includes("128GB")) return -3500;
+    if (lbl.includes("512GB")) return 6500;
+    if (lbl.includes("1TB") || lbl.includes("2TB")) return 15000;
+    return 3000;
+  };
+
+  return [primaryLabel, secondaryLabel, thirdLabel].map((lbl) => {
+    const d = deltaFor(lbl);
+    return {
+      label: lbl,
+      priceDelta: d,
+      mrp: baseMrp > basePrice ? Math.max(0, baseMrp + d) : 0,
+      inStock: stockVal > 0,
+    };
+  });
+};
 
 const getProductDescription = (product) => {
   const customDesc = product?.description || product?.desc;
@@ -73,122 +211,12 @@ const getProductDescription = (product) => {
   return `${title} by ${brand} is available under ${category} at ZD Mobile & Accessories, Gomtipur, Ahmedabad. Verified quality, transparent pricing, GST invoice option, and fast local pickup or delivery.`;
 };
 
-const buildVariantConfig = (product) => {
-  const categoryText = String(product?.category || "").toLowerCase();
-  const titleText = String(product?.title || "").toLowerCase();
-  const isPhone =
-    categoryText.includes("phone") ||
-    categoryText.includes("mobile") ||
-    titleText.includes("iphone") ||
-    titleText.includes("galaxy") ||
-    titleText.includes("redmi") ||
-    titleText.includes("oneplus");
-
-  const isWatch =
-    categoryText.includes("watch") || titleText.includes("watch");
-  const isCover =
-    categoryText.includes("cover") ||
-    categoryText.includes("case") ||
-    titleText.includes("cover") ||
-    titleText.includes("case");
-
-  const initialColor =
-    product?.color ||
-    product?.variant ||
-    (isPhone ? "Onyx Black" : "Midnight Black");
-
-  const colorOptions = Array.from(
-    new Set(
-      [
-        initialColor,
-        "Midnight Black",
-        "Titanium Silver",
-        "Deep Blue",
-        "Arctic White",
-      ].filter(Boolean)
-    )
-  ).slice(0, 4);
-
-  if (isPhone) {
-    const primaryStorage =
-      product?.storage || product?.ram || "8GB RAM, 256GB Storage";
-    const storageOptions = Array.from(
-      new Set([
-        primaryStorage,
-        "8GB RAM, 128GB Storage",
-        "8GB RAM, 256GB Storage",
-        "12GB RAM, 512GB Storage",
-      ])
-    ).slice(0, 3);
-
-    return {
-      colorLabel: "Colour",
-      colorOptions,
-      secondaryLabel: "RAM & Storage (ROM)",
-      secondaryOptions: storageOptions.map((label, idx) => ({
-        label,
-        priceDelta: idx === 0 ? 0 : idx === 1 ? -3000 : 8000,
-      })),
-    };
-  }
-
-  if (isWatch) {
-    const primarySize = product?.size || product?.variant || "44mm Strap";
-    const sizeOptions = Array.from(
-      new Set([primarySize, "41mm Strap", "44mm Strap", "49mm Ultra Fit"])
-    ).slice(0, 3);
-
-    return {
-      colorLabel: "Strap / Case Colour",
-      colorOptions,
-      secondaryLabel: "Size / Fit",
-      secondaryOptions: sizeOptions.map((label, idx) => ({
-        label,
-        priceDelta: idx === 0 ? 0 : idx * 500,
-      })),
-    };
-  }
-
-  if (isCover) {
-    const primaryFit = product?.variant || product?.model || "MagSafe Fit";
-    const fitOptions = Array.from(
-      new Set([primaryFit, "Slim Matte", "MagSafe Ring", "Shockproof Armor"])
-    ).slice(0, 3);
-
-    return {
-      colorLabel: "Colour",
-      colorOptions,
-      secondaryLabel: "Style / Edition",
-      secondaryOptions: fitOptions.map((label, idx) => ({
-        label,
-        priceDelta: idx === 0 ? 0 : idx * 100,
-      })),
-    };
-  }
-
-  const primaryEdition =
-    product?.variant || product?.storage || "Standard Edition";
-  const editionOptions = Array.from(
-    new Set([primaryEdition, "Standard Edition", "Pro Edition"])
-  ).slice(0, 2);
-
-  return {
-    colorLabel: "Colour",
-    colorOptions,
-    secondaryLabel: "Variant / Edition",
-    secondaryOptions: editionOptions.map((label, idx) => ({
-      label,
-      priceDelta: idx === 0 ? 0 : 400,
-    })),
-  };
-};
-
 const getDetailRows = (
   product,
   effectivePrice,
   mrpPrice,
   selectedColor,
-  selectedSecondary
+  selectedVariantLabel
 ) => {
   if (!product) return [];
 
@@ -220,8 +248,14 @@ const getDetailRows = (
   pushRow("Brand", product.brand || "ZD Mobile");
   pushRow("Category", product.category || "Accessories");
   pushRow("Model / Title", product.title || product.name);
-  pushRow("Selected Colour", selectedColor);
-  pushRow("Selected Variant / Size", selectedSecondary);
+  pushRow(
+    "Color / Variant",
+    selectedColor || product.color || product.variant || "Standard"
+  );
+  pushRow(
+    "RAM / Storage",
+    selectedVariantLabel || product.storage || product.ram || "Standard"
+  );
   pushRow(
     "Connectivity / Power",
     product.connectivity || product.wattage || product.battery || "Standard"
@@ -273,6 +307,9 @@ const getDetailRows = (
     "desc",
     "specs",
     "color",
+    "colors",
+    "colorImages",
+    "variants",
     "variant",
     "storage",
     "ram",
@@ -302,13 +339,20 @@ const ProductDetail = ({ onAddToCart }) => {
     mockProducts.find((item) => String(item._id) === String(id)) ||
     mockProducts[0];
 
-  const variantConfig = useMemo(() => buildVariantConfig(product), [product]);
-
-  const [selectedImage, setSelectedImage] = useState(0);
-  const [selectedColor, setSelectedColor] = useState(
-    variantConfig.colorOptions[0] || "Midnight Black"
+  const productColors = useMemo(() => getProductColors(product), [product]);
+  const basePrice = Number(product?.sellingPrice ?? product?.price ?? 0);
+  const baseMrp = Number(product?.mrp ?? 0);
+  const stockNum = Number(product?.stock ?? 10);
+  const productVariants = useMemo(
+    () => getProductVariants(product, basePrice, baseMrp, stockNum),
+    [product, basePrice, baseMrp, stockNum]
   );
-  const [selectedSecondaryIdx, setSelectedSecondaryIdx] = useState(0);
+
+  const [selectedColor, setSelectedColor] = useState(
+    () => productColors[0] || ""
+  );
+  const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
+  const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [addedToast, setAddedToast] = useState(false);
 
@@ -326,14 +370,14 @@ const ProductDetail = ({ onAddToCart }) => {
   const touchDeltaX = useRef(0);
 
   useEffect(() => {
+    setSelectedColor(productColors[0] || "");
+    setSelectedVariantIdx(0);
     setSelectedImage(0);
-    setSelectedColor(variantConfig.colorOptions[0] || "Midnight Black");
-    setSelectedSecondaryIdx(0);
     setQuantity(1);
     setIsZooming(false);
     setZoomOrigin({ x: 50, y: 50 });
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, [id, variantConfig]);
+  }, [id, productColors]);
 
   useEffect(() => {
     if (!isZooming || !zoomPanelRef.current) return;
@@ -371,8 +415,21 @@ const ProductDetail = ({ onAddToCart }) => {
       }
     }
 
+    const mappedColorImg =
+      selectedColor &&
+      product.colorImages &&
+      typeof product.colorImages === "object" &&
+      String(product.colorImages[selectedColor] || "").trim();
+
+    if (mappedColorImg) {
+      return [
+        mappedColorImg,
+        ...merged.filter((img) => img !== mappedColorImg),
+      ].slice(0, 7);
+    }
+
     return merged.slice(0, 7);
-  }, [product]);
+  }, [product, selectedColor]);
 
   useEffect(() => {
     if (selectedImage >= gallery.length && gallery.length > 0) {
@@ -380,22 +437,12 @@ const ProductDetail = ({ onAddToCart }) => {
     }
   }, [gallery.length, selectedImage]);
 
-  const activeSecondary =
-    variantConfig.secondaryOptions[selectedSecondaryIdx] ||
-    variantConfig.secondaryOptions[0];
-
-  const basePrice = Number(product?.sellingPrice ?? product?.price ?? 0);
+  const activeVariant = productVariants[selectedVariantIdx] || null;
   const effectivePrice = Math.max(
-    199,
-    basePrice + Number(activeSecondary?.priceDelta || 0)
+    0,
+    basePrice + Number(activeVariant?.priceDelta || 0)
   );
-  const rawMrp = Number(product?.mrp ?? 0);
-  const mrpPrice =
-    rawMrp > effectivePrice
-      ? rawMrp
-      : effectivePrice > basePrice
-      ? Math.round(effectivePrice * 1.15)
-      : rawMrp;
+  const mrpPrice = activeVariant?.mrp ? Number(activeVariant.mrp) : baseMrp;
 
   const discountPercent =
     mrpPrice && effectivePrice && mrpPrice > effectivePrice
@@ -414,9 +461,9 @@ const ProductDetail = ({ onAddToCart }) => {
         effectivePrice,
         mrpPrice,
         selectedColor,
-        activeSecondary?.label
+        activeVariant?.label
       ),
-    [product, effectivePrice, mrpPrice, selectedColor, activeSecondary]
+    [product, effectivePrice, mrpPrice, selectedColor, activeVariant]
   );
 
   const relatedProducts = mockProducts
@@ -425,6 +472,15 @@ const ProductDetail = ({ onAddToCart }) => {
         item._id !== product._id && item.category === product.category
     )
     .slice(0, 4);
+
+  const handleSelectColor = (colorName, idx) => {
+    setSelectedColor(colorName);
+    if (gallery.length > 0) {
+      setSelectedImage(idx % gallery.length);
+    } else {
+      setSelectedImage(0);
+    }
+  };
 
   const handlePrevImage = () => {
     if (gallery.length <= 1) return;
@@ -495,18 +551,19 @@ const ProductDetail = ({ onAddToCart }) => {
     touchDeltaX.current = 0;
   };
 
+  const buildCartItem = () => ({
+    ...product,
+    price: effectivePrice,
+    sellingPrice: effectivePrice,
+    mrp: mrpPrice || effectivePrice,
+    selectedColor: selectedColor || product.color || "",
+    selectedVariant:
+      activeVariant?.label || product.storage || product.ram || "",
+  });
+
   const handleAdd = () => {
     if (onAddToCart) {
-      onAddToCart(
-        {
-          ...product,
-          price: effectivePrice,
-          sellingPrice: effectivePrice,
-          color: selectedColor,
-          selectedVariant: activeSecondary?.label,
-        },
-        quantity
-      );
+      onAddToCart(buildCartItem(), quantity);
     }
     setAddedToast(true);
     setTimeout(() => setAddedToast(false), 2000);
@@ -689,8 +746,8 @@ const ProductDetail = ({ onAddToCart }) => {
               </div>
             )}
 
-            {/* Middle: Product Info & Amazon-Style Variants */}
-            <div className="lg:col-span-4 space-y-4">
+            {/* Middle: Product Info & Amazon-Style 1-Line Horizontal Selectors */}
+            <div className="lg:col-span-4 min-w-0 space-y-4">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
                   {product.brand || "ZD Mobile"} •{" "}
@@ -716,11 +773,11 @@ const ProductDetail = ({ onAddToCart }) => {
               {/* Price */}
               <div className="space-y-1">
                 <div className="flex items-baseline gap-2.5">
-                  <span className="text-2xl sm:text-3xl font-black text-gray-900">
+                  <span className="text-2xl sm:text-3xl font-black text-gray-900 tabular-nums">
                     ₹{effectivePrice.toLocaleString("en-IN")}
                   </span>
                   {mrpPrice > effectivePrice && (
-                    <span className="text-sm text-gray-400 line-through">
+                    <span className="text-sm text-gray-400 line-through tabular-nums">
                       MRP ₹{mrpPrice.toLocaleString("en-IN")}
                     </span>
                   )}
@@ -730,97 +787,126 @@ const ProductDetail = ({ onAddToCart }) => {
                 </p>
               </div>
 
-              {/* Description */}
-              <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
-                {descriptionText}
-              </p>
-
-              {/* Amazon-Style Colour & Variant / Storage / Size Selector */}
-              <div className="border-t border-gray-100 pt-3.5 space-y-4">
-                {/* Colour Selector */}
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-gray-700">
-                    {variantConfig.colorLabel}:{" "}
-                    <span className="font-black text-gray-900">
-                      {selectedColor}
-                    </span>
+              {/* Amazon Mobile Style: Colour (1-line horizontal swipe, tall cards) */}
+              {productColors.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <p className="text-sm font-medium text-gray-900">
+                    Colour: <span className="font-bold">{selectedColor}</span>
                   </p>
-                  <div className="flex flex-wrap gap-2">
-                    {variantConfig.colorOptions.map((colorName) => {
-                      const active = selectedColor === colorName;
+
+                  <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    {productColors.map((colorName, idx) => {
+                      const isActive = selectedColor === colorName;
                       return (
                         <button
                           key={colorName}
                           type="button"
-                          onClick={() => setSelectedColor(colorName)}
-                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
-                            active
-                              ? "border-orange-500 bg-orange-50/70 text-gray-900 ring-1 ring-orange-500/40"
-                              : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                          onClick={() => handleSelectColor(colorName, idx)}
+                          className={`snap-start shrink-0 w-[112px] h-[132px] p-2.5 rounded-xl border-2 text-left flex flex-col justify-between transition cursor-pointer ${
+                            isActive
+                              ? "border-sky-700 bg-sky-50/40 text-gray-900"
+                              : "border-gray-300 bg-white text-gray-800 hover:border-gray-400"
                           }`}
                         >
-                          <span
-                            style={{
-                              backgroundColor: getColorSwatch(colorName),
-                            }}
-                            className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
-                          />
-                          <span>{colorName}</span>
+                          <div className="flex-1 flex items-center justify-center">
+                            <span
+                              style={{
+                                backgroundColor: getColorSwatch(colorName),
+                              }}
+                              className="w-14 h-14 rounded-full border border-black/15 shadow-inner shrink-0"
+                            />
+                          </div>
+                          <span className="text-xs font-bold text-gray-900 leading-tight line-clamp-2 pt-1">
+                            {colorName}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
+              )}
 
-                {/* Secondary Variant (RAM/ROM, Size, Strap, Style/Edition) */}
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-gray-700">
-                    {variantConfig.secondaryLabel}:{" "}
-                    <span className="font-black text-gray-900">
-                      {activeSecondary?.label}
+              {/* Amazon Mobile Style: RAM & Storage (ROM) (1-line horizontal swipe, tall cards) */}
+              {productVariants.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <p className="text-sm font-medium text-gray-900">
+                    RAM &amp; Storage (ROM):{" "}
+                    <span className="font-bold">
+                      {activeVariant?.label || ""}
                     </span>
                   </p>
-                  <div className="flex flex-wrap gap-2">
-                    {variantConfig.secondaryOptions.map((opt, idx) => {
-                      const active = idx === selectedSecondaryIdx;
+
+                  <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    {productVariants.map((variant, idx) => {
+                      const isSelected = selectedVariantIdx === idx;
+                      const vPrice = Math.max(
+                        0,
+                        basePrice + Number(variant.priceDelta || 0)
+                      );
+                      const vMrp =
+                        variant.mrp && Number(variant.mrp) > vPrice
+                          ? Number(variant.mrp)
+                          : 0;
                       return (
                         <button
-                          key={opt.label}
+                          key={`${variant.label}_${idx}`}
                           type="button"
-                          onClick={() => setSelectedSecondaryIdx(idx)}
-                          className={`px-3 py-2 rounded-lg border text-left transition cursor-pointer ${
-                            active
-                              ? "border-orange-500 bg-orange-50/70 text-gray-900 ring-1 ring-orange-500/40"
-                              : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                          onClick={() => setSelectedVariantIdx(idx)}
+                          className={`snap-start shrink-0 w-[128px] min-h-[124px] p-2.5 rounded-xl border-2 text-left flex flex-col justify-between gap-1.5 transition cursor-pointer ${
+                            isSelected
+                              ? "border-sky-700 bg-sky-50/40 text-gray-900"
+                              : "border-gray-300 bg-white text-gray-800 hover:border-gray-400"
                           }`}
                         >
-                          <span className="block text-xs font-extrabold">
-                            {opt.label}
+                          <span className="text-xs font-bold text-gray-900 leading-snug line-clamp-2">
+                            {variant.label}
                           </span>
-                          <span className="block text-[11px] font-semibold text-gray-500">
-                            ₹
-                            {Math.max(
-                              199,
-                              basePrice + Number(opt.priceDelta || 0)
-                            ).toLocaleString("en-IN")}
+
+                          <div className="space-y-0.5">
+                            <p className="text-sm font-extrabold text-gray-900 tabular-nums leading-tight">
+                              ₹{vPrice.toLocaleString("en-IN")}
+                            </p>
+                            {vMrp > 0 && (
+                              <p className="text-[11px] text-gray-500 line-through tabular-nums leading-tight">
+                                ₹{vMrp.toLocaleString("en-IN")}
+                              </p>
+                            )}
+                          </div>
+
+                          <span
+                            className={`text-xs font-semibold leading-tight ${
+                              variant.inStock
+                                ? "text-emerald-700"
+                                : "text-red-600"
+                            }`}
+                          >
+                            {variant.inStock ? "In stock" : "Out of stock"}
                           </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Right: Purchase Action Card */}
             <div className="lg:col-span-3">
               <div className="border border-gray-200 rounded-xl p-4 sm:p-5 bg-gray-50/60 space-y-4 sticky top-20">
-                <div className="text-lg font-black text-gray-900">
+                <div className="text-lg font-black text-gray-900 tabular-nums">
                   ₹{effectivePrice.toLocaleString("en-IN")}
                 </div>
 
-                <div className="text-xs font-bold text-emerald-700">
-                  In Stock — Ready for Dispatch &amp; Pickup
+                <div
+                  className={`text-xs font-bold ${
+                    activeVariant && !activeVariant.inStock
+                      ? "text-red-600"
+                      : "text-emerald-700"
+                  }`}
+                >
+                  {activeVariant && !activeVariant.inStock
+                    ? "Currently Out of Stock"
+                    : "In Stock — Ready for Dispatch & Pickup"}
                 </div>
 
                 {/* Quantity Selector */}
