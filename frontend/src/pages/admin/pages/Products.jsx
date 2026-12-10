@@ -33,6 +33,35 @@ const fallbackGalleryPool = [
   "https://images.unsplash.com/photo-1585060544812-6b45742d762f?auto=format&fit=crop&w=900&q=80",
 ];
 
+const COLOR_DOT_MAP = {
+  black: "#111827",
+  "onyx black": "#18181b",
+  "midnight black": "#0f172a",
+  white: "#f8fafc",
+  silver: "#cbd5e1",
+  titanium: "#71717a",
+  blue: "#2563eb",
+  ultramarine: "#3b82f6",
+  green: "#16a34a",
+  teal: "#0d9488",
+  purple: "#9333ea",
+  violet: "#8b5cf6",
+  red: "#dc2626",
+  orange: "#f97316",
+  gold: "#eab308",
+  pink: "#ec4899",
+  grey: "#6b7280",
+  gray: "#6b7280",
+};
+
+const getColorSwatch = (label = "") => {
+  const lower = String(label).toLowerCase();
+  for (const [key, hex] of Object.entries(COLOR_DOT_MAP)) {
+    if (lower.includes(key)) return hex;
+  }
+  return "#ea580c";
+};
+
 const getProductPrice = (item) =>
   Number(item?.price ?? item?.sellingPrice ?? item?.offerPrice ?? 0);
 
@@ -41,7 +70,39 @@ const getProductMrp = (item, priceVal) =>
 
 const getProductId = (item, idx) => String(item?._id || item?.id || idx);
 
-const getGalleryImages = (item) => {
+const getProductColors = (item) => {
+  if (!item) return [];
+  const list = Array.isArray(item.colors)
+    ? item.colors.map((c) => String(c).trim()).filter(Boolean)
+    : typeof item.colors === "string"
+    ? item.colors.split(",").map((c) => c.trim()).filter(Boolean)
+    : [];
+  const primary = item.color ? String(item.color).trim() : "";
+  return Array.from(new Set([primary, ...list].filter(Boolean)));
+};
+
+const getProductVariants = (item, basePrice = 0) => {
+  if (!item || !Array.isArray(item.variants)) return [];
+  return item.variants
+    .map((v) => {
+      if (!v) return null;
+      if (typeof v === "string") {
+        return { label: v.trim(), priceDelta: 0 };
+      }
+      const label = String(v.label || v.name || "").trim();
+      if (!label) return null;
+      const delta =
+        v.priceDelta !== undefined && v.priceDelta !== ""
+          ? Number(v.priceDelta) || 0
+          : v.price !== undefined && v.price !== ""
+          ? (Number(v.price) || 0) - basePrice
+          : 0;
+      return { label, priceDelta: delta };
+    })
+    .filter(Boolean);
+};
+
+const getGalleryImages = (item, preferredColor = "") => {
   if (!item) return fallbackGalleryPool.slice(0, 6);
 
   const baseImages = [
@@ -70,6 +131,19 @@ const getGalleryImages = (item) => {
     if (!merged.includes(img)) {
       merged.push(img);
     }
+  }
+
+  const mappedImg =
+    preferredColor &&
+    item.colorImages &&
+    typeof item.colorImages === "object" &&
+    String(item.colorImages[preferredColor] || "").trim();
+
+  if (mappedImg) {
+    return [mappedImg, ...merged.filter((img) => img !== mappedImg)].slice(
+      0,
+      6
+    );
   }
 
   return merged.slice(0, 6);
@@ -141,11 +215,36 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
     });
   }
 
+  const colors = getProductColors(item);
+  const variants = getProductVariants(item, priceVal);
+
   pushRow("Product ID / SKU", resolvedId);
   pushRow("Brand", item?.brand || "ZD Store");
   pushRow("Category", item?.category || "General");
   pushRow("Model / Title", item?.title || item?.name);
-  pushRow("Color / Variant", item?.color || item?.variant || "Standard");
+  pushRow(
+    "Color / Variant",
+    colors.join(", ") || item?.color || item?.variant || "Standard"
+  );
+  if (variants.length > 0) {
+    pushRow(
+      "Variants",
+      variants
+        .map(
+          (v) =>
+            `${v.label}${
+              v.priceDelta !== 0
+                ? ` (${
+                    v.priceDelta > 0
+                      ? `+₹${v.priceDelta}`
+                      : `-₹${Math.abs(v.priceDelta)}`
+                  })`
+                : ""
+            }`
+        )
+        .join(" | ")
+    );
+  }
   pushRow("RAM / Storage", item?.storage || item?.ram || "Standard");
   pushRow(
     "Connectivity / Power",
@@ -191,6 +290,9 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
     "features",
     "specs",
     "color",
+    "colors",
+    "colorImages",
+    "variants",
     "variant",
     "storage",
     "ram",
@@ -223,6 +325,8 @@ const Products = () => {
   const [productSearch, setProductSearch] = useState("");
   const [productCategoryFilter, setProductCategoryFilter] = useState("All");
   const [selectedProduct, setSelectedProduct] = useState(null);
+  const [modalSelectedColor, setModalSelectedColor] = useState("");
+  const [modalSelectedVariantIdx, setModalSelectedVariantIdx] = useState(0);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [toast, setToast] = useState("");
 
@@ -240,8 +344,16 @@ const Products = () => {
   };
 
   const openDetailModal = (item, itemId) => {
+    const colors = getProductColors(item);
+    setModalSelectedColor(colors[0] || "");
+    setModalSelectedVariantIdx(0);
     setActiveImageIdx(0);
     setSelectedProduct({ ...item, _resolvedId: itemId });
+  };
+
+  const handleSelectModalColor = (colorName) => {
+    setModalSelectedColor(colorName);
+    setActiveImageIdx(0);
   };
 
   const handleDelete = (itemId) => {
@@ -274,9 +386,23 @@ const Products = () => {
     });
   }, [products, productCategoryFilter, productSearch]);
 
-  const selectedPrice = selectedProduct ? getProductPrice(selectedProduct) : 0;
+  const baseSelectedPrice = selectedProduct
+    ? getProductPrice(selectedProduct)
+    : 0;
+  const modalVariants = useMemo(
+    () =>
+      selectedProduct
+        ? getProductVariants(selectedProduct, baseSelectedPrice)
+        : [],
+    [selectedProduct, baseSelectedPrice]
+  );
+  const activeVariant = modalVariants[modalSelectedVariantIdx] || null;
+  const selectedPrice = Math.max(
+    0,
+    baseSelectedPrice + Number(activeVariant?.priceDelta || 0)
+  );
   const selectedMrp = selectedProduct
-    ? getProductMrp(selectedProduct, selectedPrice)
+    ? getProductMrp(selectedProduct, baseSelectedPrice)
     : 0;
   const discountPct =
     selectedMrp > selectedPrice && selectedMrp > 0
@@ -286,9 +412,17 @@ const Products = () => {
     ? Number(selectedProduct.stock ?? 10)
     : 0;
 
-  const gallery = useMemo(
-    () => (selectedProduct ? getGalleryImages(selectedProduct) : []),
+  const modalColors = useMemo(
+    () => (selectedProduct ? getProductColors(selectedProduct) : []),
     [selectedProduct]
+  );
+
+  const gallery = useMemo(
+    () =>
+      selectedProduct
+        ? getGalleryImages(selectedProduct, modalSelectedColor)
+        : [],
+    [selectedProduct, modalSelectedColor]
   );
 
   const mainImage = gallery[activeImageIdx] || gallery[0] || "";
@@ -565,7 +699,10 @@ const Products = () => {
                   {gallery.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] font-bold text-gray-500">
-                        <span>Gallery ({gallery.length} images)</span>
+                        <span>
+                          Gallery ({gallery.length} images)
+                          {modalSelectedColor ? ` • ${modalSelectedColor}` : ""}
+                        </span>
                         <span>
                           {activeImageIdx + 1} / {gallery.length}
                         </span>
@@ -594,7 +731,7 @@ const Products = () => {
                   )}
                 </div>
 
-                {/* Right: Title, Rating, Price, Highlights, Service Badges */}
+                {/* Right: Title, Rating, Price, Colours, Variants, Service Badges */}
                 <div className="lg:col-span-7 space-y-4">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -682,6 +819,98 @@ const Products = () => {
                       </span>
                     </div>
                   </div>
+
+                  {/* 1-Line Swipeable Colours & Variants */}
+                  {(modalColors.length > 0 || modalVariants.length > 0) && (
+                    <div className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-3">
+                      {modalColors.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-black uppercase tracking-wider text-gray-500">
+                            Colour:{" "}
+                            <span className="text-gray-900">
+                              {modalSelectedColor}
+                            </span>
+                          </p>
+                          <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            {modalColors.map((cName) => {
+                              const active = modalSelectedColor === cName;
+                              const thumb =
+                                selectedProduct?.colorImages?.[cName];
+                              return (
+                                <button
+                                  key={cName}
+                                  type="button"
+                                  onClick={() => handleSelectModalColor(cName)}
+                                  className={`snap-start shrink-0 inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                                    active
+                                      ? "border-orange-500 bg-orange-50 text-gray-900 ring-1 ring-orange-400"
+                                      : "border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100"
+                                  }`}
+                                >
+                                  {thumb ? (
+                                    <img
+                                      src={thumb}
+                                      alt={cName}
+                                      className="w-4 h-4 rounded object-cover border border-black/10 shrink-0"
+                                    />
+                                  ) : (
+                                    <span
+                                      style={{
+                                        backgroundColor: getColorSwatch(cName),
+                                      }}
+                                      className="w-3.5 h-3.5 rounded-full border border-black/15 shrink-0"
+                                    />
+                                  )}
+                                  <span>{cName}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {modalVariants.length > 0 && (
+                        <div className="space-y-1.5 pt-2 border-t border-gray-100">
+                          <p className="text-[11px] font-black uppercase tracking-wider text-gray-500">
+                            RAM &amp; Storage / Variants:{" "}
+                            <span className="text-gray-900">
+                              {activeVariant?.label || ""}
+                            </span>
+                          </p>
+                          <div className="flex flex-nowrap items-stretch gap-2 overflow-x-auto pb-1 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            {modalVariants.map((v, idx) => {
+                              const isSelected = modalSelectedVariantIdx === idx;
+                              const variantPrice = Math.max(
+                                0,
+                                baseSelectedPrice + Number(v.priceDelta || 0)
+                              );
+                              return (
+                                <button
+                                  key={`${v.label}_${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setModalSelectedVariantIdx(idx)
+                                  }
+                                  className={`snap-start shrink-0 min-w-[128px] px-3 py-2 rounded-lg border text-left flex flex-col justify-between gap-0.5 transition cursor-pointer ${
+                                    isSelected
+                                      ? "border-orange-500 bg-orange-50 text-gray-900 ring-1 ring-orange-400"
+                                      : "border-gray-200 bg-gray-50 text-gray-800 hover:bg-gray-100"
+                                  }`}
+                                >
+                                  <span className="text-xs font-extrabold whitespace-nowrap">
+                                    {v.label}
+                                  </span>
+                                  <span className="text-[11px] font-bold text-orange-600 tabular-nums whitespace-nowrap">
+                                    ₹{variantPrice.toLocaleString("en-IN")}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Service / Trust Strip */}
                   <div className="grid grid-cols-3 gap-2 text-center">

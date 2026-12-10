@@ -14,6 +14,7 @@ import Orders from "./pages/Orders";
 import Login from "./pages/auth/Login";
 import Account from "./pages/Account";
 import Register from "./pages/auth/Register";
+import NotFound from "./pages/NotFound";
 import Footer from "./components/Footer";
 
 import AdminLayout from "./pages/admin/components/AdminLayout";
@@ -146,7 +147,9 @@ const AppContent = () => {
           <Route path="products/edit/:id" element={<AdminAddProduct />} />
           <Route path="orders" element={<AdminOrders />} />
           <Route path="customers" element={<AdminCustomers />} />
+          <Route path="*" element={<NotFound />} />
         </Route>
+        <Route path="*" element={<NotFound />} />
       </Routes>
     );
   }
@@ -208,6 +211,7 @@ const AppContent = () => {
             path="/register"
             element={<Register onAuthSuccess={handleAuthSuccess} />}
           />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
       <Footer />

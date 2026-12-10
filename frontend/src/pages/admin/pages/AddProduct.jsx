@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   X,
   AlertCircle,
   Image as ImageIcon,
+  Trash2,
 } from "lucide-react";
 import {
   getStoredProducts,
@@ -15,6 +16,11 @@ import {
 } from "../../../utils/storeStorage";
 
 const emptyImages = ["", "", "", "", "", ""];
+
+const createEmptyVariant = () => ({
+  label: "",
+  priceDelta: "0",
+});
 
 const initialFormState = {
   title: "",
@@ -25,12 +31,15 @@ const initialFormState = {
   stock: "10",
   badge: "HOT DEAL",
   color: "",
+  colorsText: "",
+  colorImages: {},
   storage: "",
   connectivity: "",
   warranty: "Brand / Store Warranty Applicable",
   inTheBox: "1 Main Unit, Accessories & GST Invoice",
   description: "",
   highlightsText: "",
+  variants: [createEmptyVariant()],
   images: [...emptyImages],
 };
 
@@ -52,6 +61,28 @@ const extractInitialImages = (found) => {
   return Array.from({ length: 6 }, (_, idx) => uniqueList[idx] || "");
 };
 
+const extractInitialVariants = (found, basePriceNum = 0) => {
+  if (Array.isArray(found?.variants) && found.variants.length > 0) {
+    return found.variants
+      .map((v) => {
+        if (!v) return null;
+        if (typeof v === "string") {
+          return { label: v.trim(), priceDelta: "0" };
+        }
+        const label = String(v.label || v.name || "").trim();
+        const delta =
+          v.priceDelta !== undefined && v.priceDelta !== ""
+            ? Number(v.priceDelta) || 0
+            : v.price !== undefined && v.price !== ""
+            ? (Number(v.price) || 0) - basePriceNum
+            : 0;
+        return { label, priceDelta: String(delta) };
+      })
+      .filter((v) => v && v.label);
+  }
+  return [createEmptyVariant()];
+};
+
 const AddProduct = () => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -59,7 +90,11 @@ const AddProduct = () => {
 
   const [notFound, setNotFound] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [formData, setFormData] = useState(initialFormState);
+  const [formData, setFormData] = useState({
+    ...initialFormState,
+    variants: [createEmptyVariant()],
+    images: [...emptyImages],
+  });
 
   useEffect(() => {
     setErrorMsg("");
@@ -68,6 +103,7 @@ const AddProduct = () => {
       setNotFound(false);
       setFormData({
         ...initialFormState,
+        variants: [createEmptyVariant()],
         images: [...emptyImages],
       });
       return;
@@ -84,6 +120,13 @@ const AddProduct = () => {
       return;
     }
 
+    const existingPrice = Number(found.price ?? found.sellingPrice ?? 0) || 0;
+    const colorsList = Array.isArray(found.colors)
+      ? found.colors.map((c) => String(c).trim()).filter(Boolean)
+      : found.color || found.variant
+      ? [String(found.color || found.variant).trim()]
+      : [];
+
     setNotFound(false);
     setFormData({
       title: found.title || found.name || "",
@@ -93,7 +136,12 @@ const AddProduct = () => {
       mrp: String(found.mrp ?? found.originalPrice ?? ""),
       stock: String(found.stock ?? "10"),
       badge: found.badge || "HOT DEAL",
-      color: found.color || found.variant || "",
+      color: found.color || colorsList[0] || "",
+      colorsText: colorsList.join(", "),
+      colorImages:
+        found.colorImages && typeof found.colorImages === "object"
+          ? { ...found.colorImages }
+          : {},
       storage: found.storage || found.ram || "",
       connectivity: found.connectivity || found.wattage || found.battery || "",
       warranty: found.warranty || "Brand / Store Warranty Applicable",
@@ -104,14 +152,81 @@ const AddProduct = () => {
         : Array.isArray(found.features)
         ? found.features.join("\n")
         : "",
+      variants: extractInitialVariants(found, existingPrice),
       images: extractInitialImages(found),
     });
   }, [id, isEditMode]);
+
+  const liveColorList = useMemo(() => {
+    return Array.from(
+      new Set(
+        [
+          formData.color.trim(),
+          ...formData.colorsText
+            .split(",")
+            .map((c) => c.trim())
+            .filter(Boolean),
+        ].filter(Boolean)
+      )
+    );
+  }, [formData.color, formData.colorsText]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (errorMsg) setErrorMsg("");
     setFormData((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleColorImageChange = (colorName, value) => {
+    if (errorMsg) setErrorMsg("");
+    setFormData((prev) => ({
+      ...prev,
+      colorImages: {
+        ...(prev.colorImages || {}),
+        [colorName]: value,
+      },
+    }));
+  };
+
+  const handleColorFileUpload = (colorName, file) => {
+    if (!file) return;
+    if (errorMsg) setErrorMsg("");
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        handleColorImageChange(colorName, reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleVariantChange = (idx, field, value) => {
+    if (errorMsg) setErrorMsg("");
+    setFormData((prev) => {
+      const nextVariants = prev.variants.map((v, i) =>
+        i === idx ? { ...v, [field]: value } : v
+      );
+      return { ...prev, variants: nextVariants };
+    });
+  };
+
+  const handleAddVariantRow = () => {
+    setFormData((prev) => ({
+      ...prev,
+      variants: [...prev.variants, createEmptyVariant()],
+    }));
+  };
+
+  const handleRemoveVariantRow = (idx) => {
+    setFormData((prev) => {
+      if (prev.variants.length <= 1) {
+        return { ...prev, variants: [createEmptyVariant()] };
+      }
+      return {
+        ...prev,
+        variants: prev.variants.filter((_, i) => i !== idx),
+      };
+    });
   };
 
   const handleImageUrlChange = (idx, value) => {
@@ -162,13 +277,52 @@ const AddProduct = () => {
     const mrpNum = Number(formData.mrp) || priceNum;
     const stockNum = Math.max(0, Number(formData.stock) || 0);
 
+    const parsedColors = liveColorList;
+    const primaryColor = parsedColors[0] || formData.color.trim() || "Standard";
+
+    const cleanColorImages = {};
+    parsedColors.forEach((cName, idx) => {
+      const mapped = String(formData.colorImages?.[cName] || "").trim();
+      if (mapped) {
+        cleanColorImages[cName] = mapped;
+      } else if (idx === 0 && activeGallery[0]) {
+        cleanColorImages[cName] = activeGallery[0];
+      }
+    });
+
+    const parsedVariants = formData.variants
+      .map((v) => ({
+        label: String(v.label || "").trim(),
+        priceDelta: Number(v.priceDelta) || 0,
+      }))
+      .filter((v) => v.label);
+
     const highlights = formData.highlightsText
       .split(/\n+/)
       .map((line) => line.trim())
       .filter(Boolean);
 
     const specs = {
-      ...(formData.color.trim() && { colorVariant: formData.color.trim() }),
+      ...(primaryColor && { colorVariant: primaryColor }),
+      ...(parsedColors.length > 0 && {
+        availableColors: parsedColors.join(", "),
+      }),
+      ...(parsedVariants.length > 0 && {
+        variantsList: parsedVariants
+          .map(
+            (v) =>
+              `${v.label}${
+                v.priceDelta !== 0
+                  ? ` (${
+                      v.priceDelta > 0
+                        ? `+₹${v.priceDelta}`
+                        : `-₹${Math.abs(v.priceDelta)}`
+                    })`
+                  : ""
+              }`
+          )
+          .join(" | "),
+      }),
       ...(formData.storage.trim() && { ramStorage: formData.storage.trim() }),
       ...(formData.connectivity.trim() && {
         connectivityPower: formData.connectivity.trim(),
@@ -195,7 +349,10 @@ const AddProduct = () => {
           image: activeGallery[0],
           images: activeGallery,
           badge: formData.badge.trim() || "HOT DEAL",
-          color: formData.color.trim() || "Standard",
+          color: primaryColor,
+          colors: parsedColors,
+          colorImages: cleanColorImages,
+          variants: parsedVariants,
           storage: formData.storage.trim() || "Standard",
           connectivity: formData.connectivity.trim() || "Standard",
           warranty: formData.warranty.trim() || "Brand / Store Warranty Applicable",
@@ -222,7 +379,10 @@ const AddProduct = () => {
         image: activeGallery[0],
         images: activeGallery,
         badge: formData.badge.trim() || "HOT DEAL",
-        color: formData.color.trim() || "Standard",
+        color: primaryColor,
+        colors: parsedColors,
+        colorImages: cleanColorImages,
+        variants: parsedVariants,
         storage: formData.storage.trim() || "Standard",
         connectivity: formData.connectivity.trim() || "Standard",
         warranty: formData.warranty.trim() || "Brand / Store Warranty Applicable",
@@ -274,7 +434,7 @@ const AddProduct = () => {
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
             {isEditMode
-              ? "Product details, pricing, 6 gallery images, aur specifications update karein"
+              ? "Product details, pricing, colour-wise images, variants, 6 gallery images, aur specifications update karein"
               : "ZD Mobile & Accessories catalog mein naya product add karein (3 images required, 3 optional)"}
           </p>
         </div>
@@ -318,7 +478,7 @@ const AddProduct = () => {
                 required
                 value={formData.title}
                 onChange={handleChange}
-                placeholder="e.g. iPhone 16 (128 GB) - Ultramarine"
+                placeholder="e.g. Apple iPhone 17 (256 GB)"
                 className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
               />
             </div>
@@ -383,7 +543,7 @@ const AddProduct = () => {
                   min="0"
                   value={formData.price}
                   onChange={handleChange}
-                  placeholder="73499"
+                  placeholder="79999"
                   className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm font-semibold tabular-nums text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                 />
               </div>
@@ -398,7 +558,7 @@ const AddProduct = () => {
                   min="0"
                   value={formData.mrp}
                   onChange={handleChange}
-                  placeholder="79900"
+                  placeholder="84900"
                   className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm font-semibold tabular-nums text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                 />
               </div>
@@ -527,32 +687,188 @@ const AddProduct = () => {
             </div>
           </section>
 
-          {/* Section 3: Specifications & Variant Details */}
+          {/* Section 3: Colours, Colour-Wise Photos, Variants & Specifications */}
           <section className="space-y-4">
             <div className="border-b border-gray-100 pb-2.5">
               <h2 className="text-sm font-black uppercase tracking-wider text-gray-900">
-                3. Specifications &amp; Box Details
+                3. Colours, Colour-Wise Photos, Variants &amp; Specs
               </h2>
               <p className="text-xs text-gray-400">
-                Product detail page aur admin modal ki specs table mein show hoga
+                Colour options, colour select karne par image switch, RAM/ROM ya size variants, aur box details
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-gray-700 mb-1.5">
-                  Color / Variant
+                  Primary Colour / Variant
                 </label>
                 <input
                   type="text"
                   name="color"
                   value={formData.color}
                   onChange={handleChange}
-                  placeholder="e.g. Ultramarine"
+                  placeholder="e.g. Orange"
                   className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  All Colour Options{" "}
+                  <span className="text-gray-400 font-medium">
+                    (Comma se alag karein)
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  name="colorsText"
+                  value={formData.colorsText}
+                  onChange={handleChange}
+                  placeholder="e.g. Orange, Silver, Blue"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
+            </div>
+
+            {/* Per-Colour Image Mapping (Amazon Style Switch) */}
+            {liveColorList.length > 0 && (
+              <div className="rounded-xl border border-orange-200/80 bg-orange-50/40 p-4 space-y-3">
+                <div>
+                  <p className="text-xs font-black text-gray-900">
+                    Colour-Wise Photo Mapping (Amazon Style Switch)
+                  </p>
+                  <p className="text-[11px] text-gray-500">
+                    Har colour ke liye us colour ki image URL dalein ya upload karein — customer colour click karte hi photo switch hogi
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {liveColorList.map((cName) => {
+                    const mappedImg = formData.colorImages?.[cName] || "";
+                    return (
+                      <div
+                        key={cName}
+                        className="bg-white rounded-xl border border-gray-200 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-gray-800 truncate">
+                            {cName}
+                          </span>
+                          <label className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:text-orange-700 bg-orange-50 px-2 py-0.5 rounded cursor-pointer shrink-0">
+                            <Upload className="w-3 h-3" />
+                            Upload
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => {
+                                handleColorFileUpload(
+                                  cName,
+                                  e.target.files?.[0]
+                                );
+                                e.target.value = "";
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        <input
+                          type="text"
+                          value={mappedImg}
+                          onChange={(e) =>
+                            handleColorImageChange(cName, e.target.value)
+                          }
+                          placeholder={`${cName} image URL`}
+                          className="w-full h-8 border border-gray-300 rounded-lg px-2.5 text-xs text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500"
+                        />
+
+                        <div className="h-20 w-full rounded-lg bg-gray-50 border border-dashed border-gray-200 flex items-center justify-center overflow-hidden p-1">
+                          {mappedImg ? (
+                            <img
+                              src={mappedImg}
+                              alt={cName}
+                              className="h-full w-full object-contain"
+                            />
+                          ) : (
+                            <span className="text-[10px] text-gray-400">
+                              Default gallery image
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Dynamic Variants Builder (RAM/ROM, Size, Strap, Style/Edition) */}
+            <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-black text-gray-800">
+                    Variants (RAM &amp; Storage / Size / Strap / Edition)
+                  </p>
+                  <p className="text-[11px] text-gray-500">
+                    Price Adjustment mein base price se kam/zyada ka difference likhein (e.g. 0, -5000, 10000)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddVariantRow}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 px-3 py-1.5 rounded-lg transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Variant
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {formData.variants.map((variant, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center bg-white p-2.5 rounded-xl border border-gray-200"
+                  >
+                    <div className="sm:col-span-7">
+                      <input
+                        type="text"
+                        value={variant.label}
+                        onChange={(e) =>
+                          handleVariantChange(idx, "label", e.target.value)
+                        }
+                        placeholder="e.g. 256GB Storage / 512GB Storage / 44mm Strap"
+                        className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <input
+                        type="number"
+                        value={variant.priceDelta}
+                        onChange={(e) =>
+                          handleVariantChange(idx, "priceDelta", e.target.value)
+                        }
+                        placeholder="Price +/- (e.g. 0 or 10000)"
+                        className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs sm:text-sm font-semibold tabular-nums text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                      />
+                    </div>
+                    <div className="sm:col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveVariantRow(idx)}
+                        className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
+                        title="Remove variant"
+                        aria-label={`Remove variant ${idx + 1}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-gray-700 mb-1.5">
                   RAM / Storage
@@ -562,7 +878,7 @@ const AddProduct = () => {
                   name="storage"
                   value={formData.storage}
                   onChange={handleChange}
-                  placeholder="e.g. 8GB / 128GB"
+                  placeholder="e.g. 8GB / 256GB"
                   className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                 />
               </div>
