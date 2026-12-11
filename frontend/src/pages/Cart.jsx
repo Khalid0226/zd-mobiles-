@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 import {
   Trash2,
@@ -21,7 +21,11 @@ import {
   Receipt,
   MapPin,
 } from "lucide-react";
+import api from "../api/axios";
 import { mockProducts } from "../data/mockProducts";
+
+const DEFAULT_PINCODE = "380021";
+const CART_ADDONS_CACHE_KEY = "zd_shop_products_cache_v1";
 
 const PICKUP_BRANCHES = [
   {
@@ -139,6 +143,17 @@ const getItemMrp = (item) => {
   return mrp > price ? mrp : price;
 };
 
+const readCachedCatalog = () => {
+  try {
+    const raw = sessionStorage.getItem(CART_ADDONS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
 const getAllIndiaDeliveryEstimate = (rawPincode = "", subtotal = 0) => {
   const pin = String(rawPincode).replace(/\D/g, "").slice(0, 6);
   const isComplete = pin.length === 6 && !pin.startsWith("0");
@@ -245,6 +260,7 @@ const getAllIndiaDeliveryEstimate = (rawPincode = "", subtotal = 0) => {
 
 const Cart = ({
   cart = [],
+  user = null,
   onUpdateQty,
   onRemoveItem,
   onClearCart,
@@ -257,7 +273,7 @@ const Cart = ({
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
-  const [pincode, setPincode] = useState("");
+  const [pincode, setPincode] = useState(DEFAULT_PINCODE);
   const [address, setAddress] = useState("");
   const [orderNote, setOrderNote] = useState("");
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_OPTIONS[0].id);
@@ -266,9 +282,53 @@ const Cart = ({
   const [couponDiscount, setCouponDiscount] = useState(0);
   const [couponMessage, setCouponMessage] = useState("");
   const [savedItems, setSavedItems] = useState([]);
+  const [catalogProducts, setCatalogProducts] = useState(
+    () => readCachedCatalog() || mockProducts
+  );
   const [addedId, setAddedId] = useState(null);
   const [orderSuccess, setOrderSuccess] = useState(null);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    if (!user) return;
+    setCustomerName((prev) => prev || user.name || "");
+    setCustomerPhone((prev) => prev || user.phone || "");
+    setCustomerEmail((prev) => prev || user.email || "");
+    setPincode((prev) => {
+      if (prev && prev !== DEFAULT_PINCODE) return prev;
+      return String(user.pincode || DEFAULT_PINCODE)
+        .replace(/\D/g, "")
+        .slice(0, 6);
+    });
+    setAddress((prev) => {
+      if (prev) return prev;
+      return typeof user.address === "string" ? user.address : "";
+    });
+  }, [user]);
+
+  useEffect(() => {
+    let active = true;
+    const fetchAddons = async () => {
+      try {
+        const { data } = await api.get("/products");
+        const list = Array.isArray(data?.products)
+          ? data.products
+          : Array.isArray(data)
+          ? data
+          : [];
+        if (active && list.length > 0) {
+          setCatalogProducts(list);
+        }
+      } catch {
+        // Keep cached or mockProducts fallback
+      }
+    };
+    fetchAddons();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const selectedBranchObj =
     PICKUP_BRANCHES.find((b) => b.id === pickupBranch) || PICKUP_BRANCHES[0];
@@ -298,9 +358,13 @@ const Cart = ({
     PAYMENT_OPTIONS.find((opt) => opt.id === paymentMethod) ||
     PAYMENT_OPTIONS[0];
 
-  const quickAddons = mockProducts
-    .filter((p) => !cart.some((c) => c._id === p._id))
-    .slice(0, 4);
+  const quickAddons = useMemo(
+    () =>
+      catalogProducts
+        .filter((p) => !cart.some((c) => c._id === p._id))
+        .slice(0, 4),
+    [catalogProducts, cart]
+  );
 
   const applyCoupon = (codeOverride) => {
     const code = (codeOverride || couponInput).trim().toUpperCase();
@@ -344,7 +408,7 @@ const Cart = ({
     onAddToCart && onAddToCart(item, 1);
   };
 
-  const handleCheckout = (e) => {
+  const handleCheckout = async (e) => {
     e.preventDefault();
     setErrorMsg("");
 
@@ -363,17 +427,31 @@ const Cart = ({
       }
     }
 
-    const order = {
+    const baseOrderPayload = {
       id: "ZD-" + Math.floor(100000 + Math.random() * 900000),
       createdAt: new Date().toLocaleString("en-IN"),
-      items: cart,
+      items: cart.map((item) => ({
+        productId: item._id,
+        _id: item._id,
+        title: item.title || item.name || "Store Item",
+        brand: item.brand || "ZD Mobile",
+        image: item.image || "",
+        qty: Math.max(1, Number(item.qty || 1)),
+        price: getItemPrice(item),
+        mrp: getItemMrp(item),
+      })),
       totalItems,
       fulfillmentMode,
       pickupBranch: fulfillmentMode === "pickup" ? selectedBranchObj.id : "",
       pickupBranchLabel:
         fulfillmentMode === "pickup" ? selectedBranchObj.label : "",
       pickupSlot: fulfillmentMode === "pickup" ? pickupSlot : "",
-      pincode: fulfillmentMode === "delivery" ? deliveryEstimate.pin : "",
+      pincode:
+        fulfillmentMode === "delivery"
+          ? deliveryEstimate.pin
+          : String(pincode || DEFAULT_PINCODE)
+              .replace(/\D/g, "")
+              .slice(0, 6),
       deliveryPlace:
         fulfillmentMode === "delivery" ? deliveryEstimate.place : "",
       deliveryZone: fulfillmentMode === "delivery" ? deliveryEstimate.zone : "",
@@ -394,16 +472,41 @@ const Cart = ({
       mrpTotal,
       itemDiscount,
       subtotal,
+      couponCode: couponDiscount > 0 ? couponInput : "",
       couponDiscount,
       totalSavings,
       deliveryFee,
       total: grandTotal,
+      totalAmount: grandTotal,
       status: "Confirmed",
     };
 
-    onPlaceOrder && onPlaceOrder(order);
+    setSubmittingOrder(true);
+    let finalOrder = baseOrderPayload;
+
+    try {
+      const { data } = await api.post("/orders", baseOrderPayload);
+      const savedBackendOrder = data?.order || data?.data || null;
+      if (savedBackendOrder && typeof savedBackendOrder === "object") {
+        finalOrder = {
+          ...baseOrderPayload,
+          ...savedBackendOrder,
+          id:
+            savedBackendOrder.orderNumber ||
+            savedBackendOrder.id ||
+            savedBackendOrder._id ||
+            baseOrderPayload.id,
+        };
+      }
+    } catch {
+      // Fallback to local/parent handler if backend orders endpoint isn't live yet
+    } finally {
+      setSubmittingOrder(false);
+    }
+
+    onPlaceOrder && onPlaceOrder(finalOrder);
     onClearCart && onClearCart();
-    setOrderSuccess(order);
+    setOrderSuccess(finalOrder);
   };
 
   if (orderSuccess) {
@@ -1096,9 +1199,12 @@ const Cart = ({
 
             <button
               type="submit"
-              className="w-full bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl shadow-sm transition cursor-pointer tabular-nums"
+              disabled={submittingOrder}
+              className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl shadow-sm transition cursor-pointer tabular-nums"
             >
-              Place Order &bull; ₹{grandTotal.toLocaleString("en-IN")}
+              {submittingOrder
+                ? "Placing Order..."
+                : `Place Order • ₹${grandTotal.toLocaleString("en-IN")}`}
             </button>
           </form>
         </div>

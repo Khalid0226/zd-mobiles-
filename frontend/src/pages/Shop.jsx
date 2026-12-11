@@ -1,8 +1,30 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Search, SlidersHorizontal, X } from "lucide-react";
+import api from "../api/axios";
 import { mockProducts, categoriesData } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
+
+const SHOP_PRODUCTS_CACHE_KEY = "zd_shop_products_cache_v1";
+
+const readCachedShopProducts = () => {
+  try {
+    const raw = sessionStorage.getItem(SHOP_PRODUCTS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeCachedShopProducts = (list) => {
+  try {
+    sessionStorage.setItem(SHOP_PRODUCTS_CACHE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
 
 const brandOptions = [
   "All",
@@ -56,11 +78,40 @@ const Shop = ({ onAddToCart }) => {
   const getUrlSearch = () =>
     searchParams.get("q") || searchParams.get("search") || "";
 
+  const cachedProducts = useMemo(() => readCachedShopProducts(), []);
+  const [products, setProducts] = useState(cachedProducts || mockProducts);
   const [selectedCategory, setSelectedCategory] = useState(getUrlCategory);
   const [selectedBrand, setSelectedBrand] = useState(getUrlBrand);
   const [searchQuery, setSearchQuery] = useState(getUrlSearch);
   const [sortBy, setSortBy] = useState("featured");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    const loadLiveProducts = async () => {
+      try {
+        const { data } = await api.get("/products");
+        const list = Array.isArray(data?.products)
+          ? data.products
+          : Array.isArray(data)
+          ? data
+          : [];
+
+        if (!active || list.length === 0) return;
+        setProducts(list);
+        writeCachedShopProducts(list);
+      } catch {
+        // Keep cached or mockProducts fallback if request fails
+      }
+    };
+
+    loadLiveProducts();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedCategory(getUrlCategory());
@@ -77,7 +128,7 @@ const Shop = ({ onAddToCart }) => {
       "Earbuds & Audio",
     ];
     const fromData = categoriesData.map((c) => c.title).filter(Boolean);
-    const fromProducts = mockProducts.map((p) => p.category).filter(Boolean);
+    const fromProducts = products.map((p) => p.category).filter(Boolean);
 
     const seenKeys = new Set();
     const list = [];
@@ -92,10 +143,10 @@ const Shop = ({ onAddToCart }) => {
     }
 
     return list;
-  }, []);
+  }, [products]);
 
   const filteredProducts = useMemo(() => {
-    let list = [...mockProducts];
+    let list = [...products];
 
     if (selectedCategory && getCanonicalCategoryKey(selectedCategory) !== "all") {
       list = list.filter((p) =>
@@ -112,14 +163,15 @@ const Shop = ({ onAddToCart }) => {
       const q = normalizeText(searchQuery);
       list = list.filter(
         (p) =>
-          normalizeText(p.title).includes(q) ||
+          normalizeText(p.title || p.name).includes(q) ||
           normalizeText(p.brand).includes(q) ||
           normalizeText(p.category).includes(q) ||
           normalizeText(p.description).includes(q)
       );
     }
 
-    const getPrice = (item) => Number(item.sellingPrice ?? item.price ?? 0);
+    const getPrice = (item) =>
+      Number(item.price ?? item.sellingPrice ?? item.offerPrice ?? 0);
 
     if (sortBy === "price-low") {
       list.sort((a, b) => getPrice(a) - getPrice(b));
@@ -130,7 +182,7 @@ const Shop = ({ onAddToCart }) => {
     }
 
     return list;
-  }, [selectedCategory, selectedBrand, searchQuery, sortBy]);
+  }, [products, selectedCategory, selectedBrand, searchQuery, sortBy]);
 
   const updateCategory = (cat) => {
     const cleanCat = String(cat).replace(/\s+/g, " ").trim();
@@ -300,9 +352,9 @@ const Shop = ({ onAddToCart }) => {
           <div className="lg:col-span-9">
             {filteredProducts.length > 0 ? (
               <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
-                {filteredProducts.map((product) => (
+                {filteredProducts.map((product, idx) => (
                   <ProductCard
-                    key={product._id}
+                    key={product._id || product.id || idx}
                     product={product}
                     onAddToCart={onAddToCart}
                   />

@@ -16,6 +16,55 @@ import {
 } from "lucide-react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 
+const DEFAULT_DELIVERY_TOP = "All-India Delivery";
+const DEFAULT_DELIVERY_BOTTOM = "Enter Pincode";
+
+const getDeliveryLocationDisplay = (user) => {
+  const rawAddress =
+    typeof user?.address === "string"
+      ? user.address.trim()
+      : typeof user?.address === "object" && user?.address !== null
+      ? String(
+          user.address.area ||
+            user.address.city ||
+            user.address.street ||
+            ""
+        ).trim()
+      : "";
+
+  const rawPin = String(
+    user?.pincode ?? user?.address?.pincode ?? user?.address?.zip ?? ""
+  ).trim();
+
+  if (!rawAddress && !rawPin) {
+    return {
+      topLabel: DEFAULT_DELIVERY_TOP,
+      bottomLabel: DEFAULT_DELIVERY_BOTTOM,
+      fullTitle: "All-India Delivery Available — Set your address & pincode",
+    };
+  }
+
+  const addressParts = rawAddress
+    ? rawAddress
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+
+  const primaryPlace = addressParts[0] || "India";
+  const topLabel = rawPin ? `Deliver to ${rawPin}` : DEFAULT_DELIVERY_TOP;
+  const bottomLabel = rawAddress ? primaryPlace : "India";
+  const fullTitle = rawPin
+    ? `${rawAddress ? `${rawAddress} - ` : ""}${rawPin} (All-India Delivery)`
+    : `${rawAddress} (All-India Delivery)`;
+
+  return {
+    topLabel,
+    bottomLabel,
+    fullTitle,
+  };
+};
+
 const Navbar = ({ cartCount = 0, user = null }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -107,6 +156,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
 
   const firstName = user?.name ? user.name.split(" ")[0] : null;
   const accountTarget = user ? "/account" : "/login";
+  const deliveryInfo = getDeliveryLocationDisplay(user);
   const currentPath = location.pathname;
   const searchParams = new URLSearchParams(location.search);
   const activeCategory = (searchParams.get("category") || "")
@@ -192,13 +242,21 @@ const Navbar = ({ cartCount = 0, user = null }) => {
             </div>
 
             {/* Delivery Location (Desktop) */}
-            <div className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded border border-transparent hover:border-gray-600 cursor-pointer shrink-0">
+            <Link
+              to={accountTarget}
+              title={deliveryInfo.fullTitle}
+              className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded border border-transparent hover:border-gray-600 cursor-pointer shrink-0 max-w-[220px]"
+            >
               <MapPin className="w-4 h-4 text-orange-400 shrink-0 mt-2" />
-              <div className="text-xs leading-tight">
-                <span className="text-gray-300 block">Deliver to Ahmedabad</span>
-                <span className="font-bold text-white">Gomtipur 380021</span>
+              <div className="text-xs leading-tight min-w-0">
+                <span className="text-gray-300 block truncate">
+                  {deliveryInfo.topLabel}
+                </span>
+                <span className="font-bold text-white block truncate">
+                  {deliveryInfo.bottomLabel}
+                </span>
               </div>
-            </div>
+            </Link>
 
             {/* Search Bar (Desktop & Tablet) */}
             <form
@@ -358,7 +416,7 @@ const Navbar = ({ cartCount = 0, user = null }) => {
               ))}
 
               <span className="ml-auto flex items-center gap-1 text-orange-300 font-medium">
-                <MapPin className="w-3.5 h-3.5" /> Gomtipur Store, Ahmedabad
+                <MapPin className="w-3.5 h-3.5" /> All-India Delivery
               </span>
             </div>
           </div>

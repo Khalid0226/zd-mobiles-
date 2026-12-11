@@ -14,7 +14,12 @@ import {
   ShieldCheck,
   ArrowRight,
   Clock,
+  Hash,
 } from "lucide-react";
+import api from "../api/axios";
+
+const DEFAULT_PINCODE = "380021";
+const DEFAULT_ADDRESS = "Gomtipur, Ahmedabad, Gujarat";
 
 const Account = ({
   user,
@@ -25,12 +30,16 @@ const Account = ({
 }) => {
   const navigate = useNavigate();
   const [isEditing, setIsEditing] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+
   const [profileForm, setProfileForm] = useState({
     name: "",
     phone: "",
     email: "",
     address: "",
+    pincode: "",
   });
 
   useEffect(() => {
@@ -43,7 +52,8 @@ const Account = ({
       name: user.name || "",
       phone: user.phone || "",
       email: user.email || "",
-      address: user.address || "Gomtipur, Ahmedabad, Gujarat",
+      address: user.address || DEFAULT_ADDRESS,
+      pincode: user.pincode || DEFAULT_PINCODE,
     });
   }, [user, navigate]);
 
@@ -56,21 +66,84 @@ const Account = ({
     .map((part) => part[0]?.toUpperCase())
     .join("");
 
-  const handleSaveProfile = (e) => {
+  const formatLocationLine = (addr, pin) => {
+    const cleanAddr = String(addr || DEFAULT_ADDRESS).trim();
+    const cleanPin = String(pin || "").trim();
+    if (!cleanPin) return cleanAddr;
+    if (cleanAddr.includes(cleanPin)) return cleanAddr;
+    return `${cleanAddr} - ${cleanPin}`;
+  };
+
+  const handleSaveProfile = async (e) => {
     e.preventDefault();
-    const updatedUser = {
-      ...user,
-      name: profileForm.name.trim() || user.name || "ZD Customer",
-      phone: profileForm.phone.trim(),
-      email: profileForm.email.trim(),
-      address:
-        profileForm.address.trim() || "Gomtipur, Ahmedabad, Gujarat",
+    setErrorMsg("");
+    setSavedNotice("");
+
+    const cleanName = profileForm.name.trim();
+    const cleanPhone = profileForm.phone.trim();
+    const cleanEmail = profileForm.email.trim();
+    const cleanAddress = profileForm.address.trim() || DEFAULT_ADDRESS;
+    const cleanPincode = profileForm.pincode.replace(/\D/g, "").slice(0, 6);
+
+    if (!cleanName) {
+      setErrorMsg("Naam khali nahi ho sakta.");
+      return;
+    }
+
+    if (cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone.replace(/\D/g, ""))) {
+      setErrorMsg("Valid 10-digit mobile number enter karein.");
+      return;
+    }
+
+    if (cleanPincode && !/^\d{6}$/.test(cleanPincode)) {
+      setErrorMsg("Valid 6-digit pincode enter karein (e.g. 380021).");
+      return;
+    }
+
+    const payload = {
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+      address: cleanAddress,
+      pincode: cleanPincode,
     };
 
-    if (onAuthSuccess) onAuthSuccess(updatedUser);
-    setIsEditing(false);
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2500);
+    setSaving(true);
+    try {
+      let updatedUserData = null;
+
+      try {
+        const { data } = await api.put("/auth/profile", payload);
+        updatedUserData = data?.user || data?.data || data || null;
+      } catch (err) {
+        if (err?.response?.status === 404) {
+          const { data } = await api.put("/users/profile", payload);
+          updatedUserData = data?.user || data?.data || data || null;
+        } else {
+          throw err;
+        }
+      }
+
+      const mergedUser = {
+        ...user,
+        ...(typeof updatedUserData === "object" && updatedUserData !== null
+          ? updatedUserData
+          : {}),
+        ...payload,
+      };
+
+      if (onAuthSuccess) onAuthSuccess(mergedUser);
+      setIsEditing(false);
+      setSavedNotice("Profile details (Name, Phone, Email, Address, Pincode) save ho gayi hain.");
+      setTimeout(() => setSavedNotice(""), 3000);
+    } catch (err) {
+      setErrorMsg(
+        err?.response?.data?.message ||
+          "Profile update karne mein problem aayi. Dubara try karein."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSignOut = () => {
@@ -79,6 +152,8 @@ const Account = ({
   };
 
   const recentOrders = Array.isArray(orders) ? orders.slice(0, 2) : [];
+  const activePincode = user.pincode || DEFAULT_PINCODE;
+  const activeAddress = user.address || DEFAULT_ADDRESS;
 
   return (
     <div className="bg-gray-100 min-h-[80vh] py-7 sm:py-10 px-3 sm:px-6">
@@ -105,7 +180,7 @@ const Account = ({
                 </h1>
                 <p className="text-xs text-gray-300 flex items-center gap-1.5">
                   <MapPin className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                  <span>{user.address || "Gomtipur, Ahmedabad, Gujarat"}</span>
+                  <span>{formatLocationLine(activeAddress, activePincode)}</span>
                 </p>
               </div>
             </div>
@@ -114,7 +189,10 @@ const Account = ({
               {!isEditing && (
                 <button
                   type="button"
-                  onClick={() => setIsEditing(true)}
+                  onClick={() => {
+                    setErrorMsg("");
+                    setIsEditing(true);
+                  }}
                   className="inline-flex items-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer"
                 >
                   <Pencil className="w-3.5 h-3.5" />
@@ -181,21 +259,27 @@ const Account = ({
               </div>
               <div>
                 <p className="text-[11px] font-bold text-gray-400 uppercase">
-                  Store Service
+                  Default Pincode
                 </p>
                 <p className="text-sm font-black text-gray-900">
-                  60-Min Gomtipur Pickup
+                  {activePincode || "Not set"}
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        {/* SAVED NOTIFICATION */}
+        {/* SAVED / ERROR NOTIFICATIONS */}
         {savedNotice && (
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-bold px-4 py-3 rounded-xl flex items-center gap-2">
             <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Profile details successfully update ho gayi hain.</span>
+            <span>{savedNotice}</span>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-bold px-4 py-3 rounded-xl">
+            {errorMsg}
           </div>
         )}
 
@@ -209,7 +293,7 @@ const Account = ({
                   Personal &amp; Delivery Details
                 </h2>
                 <p className="text-xs text-gray-500">
-                  Order delivery aur store pickup ke liye apni details update rakhein
+                  Name, phone, email, address aur pincode yahan se update karein
                 </p>
               </div>
             </div>
@@ -237,7 +321,7 @@ const Account = ({
                       Mobile Number
                     </label>
                     <input
-                      type="text"
+                      type="tel"
                       value={profileForm.phone}
                       onChange={(e) =>
                         setProfileForm({ ...profileForm, phone: e.target.value })
@@ -264,10 +348,30 @@ const Account = ({
 
                   <div>
                     <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1.5">
-                      Preferred Store / Delivery Area
+                      Pincode
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={profileForm.pincode}
+                      onChange={(e) =>
+                        setProfileForm({
+                          ...profileForm,
+                          pincode: e.target.value.replace(/\D/g, "").slice(0, 6),
+                        })
+                      }
+                      placeholder="e.g. 380021"
+                      className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-gray-500 uppercase mb-1.5">
+                      Complete Delivery Address
+                    </label>
+                    <textarea
+                      rows={2}
                       value={profileForm.address}
                       onChange={(e) =>
                         setProfileForm({
@@ -275,8 +379,8 @@ const Account = ({
                           address: e.target.value,
                         })
                       }
-                      placeholder="Gomtipur, Ahmedabad, Gujarat"
-                      className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
+                      placeholder="House/Flat no., Street, Landmark, Gomtipur, Ahmedabad, Gujarat"
+                      className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500 resize-none"
                     />
                   </div>
                 </div>
@@ -284,14 +388,26 @@ const Account = ({
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl transition cursor-pointer"
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl transition cursor-pointer"
                   >
                     <Check className="w-4 h-4" />
-                    Save Changes
+                    {saving ? "Saving..." : "Save Changes"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsEditing(false)}
+                    disabled={saving}
+                    onClick={() => {
+                      setErrorMsg("");
+                      setIsEditing(false);
+                      setProfileForm({
+                        name: user.name || "",
+                        phone: user.phone || "",
+                        email: user.email || "",
+                        address: user.address || DEFAULT_ADDRESS,
+                        pincode: user.pincode || DEFAULT_PINCODE,
+                      });
+                    }}
                     className="inline-flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl transition cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -301,6 +417,15 @@ const Account = ({
               </form>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs sm:text-sm">
+                <div className="bg-gray-50 border border-gray-200/80 rounded-xl p-4 space-y-1">
+                  <span className="text-[11px] font-bold text-gray-400 uppercase block">
+                    Full Name
+                  </span>
+                  <p className="font-bold text-gray-900">
+                    {user.name || "Not provided"}
+                  </p>
+                </div>
+
                 <div className="bg-gray-50 border border-gray-200/80 rounded-xl p-4 space-y-1">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-400 uppercase">
                     <Phone className="w-3.5 h-3.5 text-orange-500" />
@@ -321,14 +446,24 @@ const Account = ({
                   </p>
                 </div>
 
+                <div className="bg-gray-50 border border-gray-200/80 rounded-xl p-4 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-400 uppercase">
+                    <Hash className="w-3.5 h-3.5 text-orange-500" />
+                    <span>Pincode</span>
+                  </div>
+                  <p className="font-bold text-gray-900">
+                    {activePincode || "Not provided"}
+                  </p>
+                </div>
+
                 <div className="sm:col-span-2 bg-orange-50/60 border border-orange-200/80 rounded-xl p-4 flex items-start gap-3">
                   <MapPin className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                   <div>
                     <span className="text-[11px] font-bold text-gray-500 uppercase block">
-                      Preferred Store / Delivery Area
+                      Complete Delivery Address
                     </span>
                     <p className="font-bold text-gray-900">
-                      {user.address || "Gomtipur, Ahmedabad, Gujarat"}
+                      {activeAddress}
                     </p>
                   </div>
                 </div>
@@ -385,7 +520,10 @@ const Account = ({
                       <div className="flex items-center justify-between font-bold text-gray-900">
                         <span>Order #{ord.id || ord._id || idx + 1}</span>
                         <span className="text-orange-600">
-                          ₹{Number(ord.total || ord.totalAmount || 0).toLocaleString("en-IN")}
+                          ₹
+                          {Number(
+                            ord.total || ord.totalAmount || 0
+                          ).toLocaleString("en-IN")}
                         </span>
                       </div>
                       <p className="text-[11px] text-gray-500">
@@ -417,11 +555,15 @@ const Account = ({
               <ul className="text-xs text-gray-600 space-y-2">
                 <li className="flex items-start gap-2">
                   <span className="text-orange-600 font-black">•</span>
-                  <span>100% genuine smartphones &amp; accessories with GST bill</span>
+                  <span>
+                    100% genuine smartphones &amp; accessories with GST bill
+                  </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-orange-600 font-black">•</span>
-                  <span>Fast local pickup &amp; delivery in Gomtipur, Ahmedabad</span>
+                  <span>
+                    Fast local pickup &amp; delivery in Gomtipur, Ahmedabad
+                  </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-orange-600 font-black">•</span>

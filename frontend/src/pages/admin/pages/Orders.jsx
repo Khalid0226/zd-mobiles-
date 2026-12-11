@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Search,
   Package,
@@ -17,7 +17,10 @@ import {
   Calendar,
   Info,
   FileText,
+  RefreshCw,
+  AlertTriangle,
 } from "lucide-react";
+import api from "../../../api/axios";
 import {
   getStoredOrders,
   saveStoredOrders,
@@ -31,63 +34,109 @@ const ORDER_STATUSES = [
   "Cancelled",
 ];
 
-const getOrderId = (ord, idx) => ord?.id || ord?._id || `ord_${idx + 1}`;
+const toSafeNumber = (val, fallback = 0) => {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+};
+
+const getOrderId = (ord, idx) =>
+  String(ord?.orderNumber || ord?.id || ord?._id || `ord_${idx + 1}`);
+
+const getOrderDbId = (ord) => (ord?._id ? String(ord._id) : "");
 
 const getCustomerInfo = (ord, idx) => {
-  const cust = ord?.customer || ord?.shippingAddress || ord?.user || {};
-  const name =
-    cust.name || ord?.customerName || ord?.name || `Store Customer #${idx + 1}`;
-  const phone = cust.phone || ord?.phone || ord?.mobile || "Not provided";
-  const altPhone = cust.altPhone || cust.alternatePhone || ord?.altPhone || "";
-  const email = cust.email || ord?.email || "Not provided";
-  const address =
-    cust.address ||
-    cust.street ||
-    ord?.address ||
-    ord?.deliveryAddress ||
-    "Store Pickup / Counter";
-  const landmark = cust.landmark || ord?.landmark || "";
-  const city = cust.city || ord?.city || "";
-  const state = cust.state || ord?.state || "";
-  const pincode = cust.pincode || cust.zip || ord?.pincode || "";
-  const slot =
-    ord?.deliverySlot ||
-    ord?.slot ||
-    ord?.pickupSlot ||
-    cust.deliverySlot ||
-    cust.slot ||
-    "";
+  const cust =
+    typeof ord?.customer === "object" && ord?.customer !== null
+      ? ord.customer
+      : typeof ord?.shippingAddress === "object" &&
+        ord?.shippingAddress !== null
+      ? ord.shippingAddress
+      : typeof ord?.user === "object" && ord?.user !== null
+      ? ord.user
+      : {};
 
-  const fullAddress = [address, landmark, city, state, pincode]
-    .filter(Boolean)
-    .join(", ");
+  const name =
+    String(
+      ord?.customerName || cust.name || ord?.name || `Store Customer #${idx + 1}`
+    ).trim() || `Store Customer #${idx + 1}`;
+  const phone =
+    String(
+      ord?.customerPhone || cust.phone || ord?.phone || ord?.mobile || ""
+    ).trim() || "Not provided";
+  const altPhone = String(
+    ord?.altPhone || cust.altPhone || cust.alternatePhone || ""
+  ).trim();
+  const email =
+    String(ord?.customerEmail || cust.email || ord?.email || "").trim() ||
+    "Not provided";
+  const address = String(
+    (typeof ord?.address === "string" ? ord.address : "") ||
+      (typeof cust.address === "string" ? cust.address : "") ||
+      cust.street ||
+      ord?.deliveryAddress ||
+      "Store Pickup / Counter"
+  ).trim();
+  const landmark = String(cust.landmark || ord?.landmark || "").trim();
+  const city = String(
+    cust.city || ord?.city || ord?.deliveryPlace || ""
+  ).trim();
+  const state = String(cust.state || ord?.state || "").trim();
+  const pincode = String(
+    ord?.pincode || cust.pincode || cust.zip || ""
+  ).trim();
+  const slot = String(
+    ord?.pickupSlot ||
+      ord?.deliverySlot ||
+      ord?.slot ||
+      cust.deliverySlot ||
+      cust.slot ||
+      ""
+  ).trim();
+
+  const fullAddress =
+    [address, landmark, city, state, pincode]
+      .filter((part, i, arr) => part && arr.indexOf(part) === i)
+      .join(", ") || "Store Pickup / Counter";
 
   const extraFields = [];
+  const seenLabels = new Set();
+
   const pushField = (label, value) => {
+    if (seenLabels.has(label)) return;
     if (
       value !== undefined &&
       value !== null &&
       String(value).trim() !== "" &&
       typeof value !== "object"
     ) {
+      seenLabels.add(label);
       extraFields.push({ label, value: String(value).trim() });
     }
   };
 
+  pushField("Fulfillment Mode", ord?.fulfillmentMode);
+  pushField("Pickup Branch", ord?.pickupBranchLabel || ord?.pickupBranch);
   pushField("Landmark", landmark);
-  pushField("City", city);
+  pushField("City / Zone", city || ord?.deliveryZone);
   pushField("State", state);
   pushField("Pincode", pincode);
-  pushField("Delivery / Pickup Slot", slot);
+  pushField("Estimated Delivery / Slot", ord?.estimatedDelivery || slot);
   pushField("Alternate Phone", altPhone);
   pushField("Payment Status", ord?.paymentStatus || cust.paymentStatus);
+  pushField("Coupon Code", ord?.couponCode);
   pushField("GST / Invoice", ord?.gstNumber || cust.gstNumber);
 
   const knownKeys = new Set([
     "id",
     "_id",
+    "__v",
+    "orderNumber",
+    "userId",
+    "customerId",
     "name",
     "customerName",
+    "customerPhone",
+    "customerEmail",
     "phone",
     "mobile",
     "altPhone",
@@ -101,13 +150,30 @@ const getCustomerInfo = (ord, idx) => {
     "state",
     "pincode",
     "zip",
+    "fulfillmentMode",
+    "pickupBranch",
+    "pickupBranchLabel",
+    "deliveryPlace",
+    "deliveryZone",
+    "estimatedDelivery",
     "deliverySlot",
     "slot",
     "pickupSlot",
     "status",
+    "cancelReason",
+    "cancellationReason",
+    "cancelledAt",
     "totalAmount",
     "total",
     "amount",
+    "subtotal",
+    "mrpTotal",
+    "itemDiscount",
+    "couponCode",
+    "couponDiscount",
+    "totalSavings",
+    "deliveryFee",
+    "totalItems",
     "price",
     "qty",
     "quantity",
@@ -119,12 +185,15 @@ const getCustomerInfo = (ord, idx) => {
     "paymentMethod",
     "paymentMode",
     "paymentStatus",
+    "upiId",
     "gstNumber",
     "createdAt",
+    "updatedAt",
     "date",
     "orderDate",
     "notes",
     "note",
+    "orderNote",
     "remark",
     "productTitle",
     "title",
@@ -164,10 +233,13 @@ const getCustomerInfo = (ord, idx) => {
 const getOrderItems = (ord) => {
   if (Array.isArray(ord?.items) && ord.items.length > 0) {
     return ord.items.map((item, i) => ({
-      id: item?._id || item?.id || `item_${i}`,
+      id: item?._id || item?.productId || item?.id || `item_${i}`,
       title: item?.title || item?.name || "Store Item",
-      qty: Math.max(1, Number(item?.qty ?? item?.quantity ?? 1) || 1),
-      price: Number(item?.price ?? item?.sellingPrice ?? 0) || 0,
+      qty: Math.max(
+        1,
+        Math.floor(toSafeNumber(item?.qty ?? item?.quantity, 1) || 1)
+      ),
+      price: Math.max(0, toSafeNumber(item?.price ?? item?.sellingPrice, 0)),
       image: item?.image || item?.images?.[0] || "",
       variant: item?.color || item?.variant || item?.storage || "",
     }));
@@ -176,8 +248,11 @@ const getOrderItems = (ord) => {
     {
       id: "default_item",
       title: ord?.productTitle || ord?.title || "Store Order Item",
-      qty: Math.max(1, Number(ord?.qty ?? ord?.quantity ?? 1) || 1),
-      price: Number(ord?.price ?? 0) || 0,
+      qty: Math.max(
+        1,
+        Math.floor(toSafeNumber(ord?.qty ?? ord?.quantity, 1) || 1)
+      ),
+      price: Math.max(0, toSafeNumber(ord?.price, 0)),
       image: ord?.image || "",
       variant: "",
     },
@@ -185,18 +260,22 @@ const getOrderItems = (ord) => {
 };
 
 const getOrderTotal = (ord, items) => {
-  const direct = Number(ord?.totalAmount ?? ord?.total ?? ord?.amount ?? NaN);
-  if (!Number.isNaN(direct) && direct > 0) return direct;
+  const rawVal = ord?.totalAmount ?? ord?.total ?? ord?.amount;
+  const direct =
+    rawVal !== undefined && rawVal !== null && rawVal !== ""
+      ? toSafeNumber(rawVal, NaN)
+      : NaN;
+
+  if (Number.isFinite(direct) && direct > 0) return direct;
 
   const calculated = items.reduce((sum, item) => sum + item.price * item.qty, 0);
   if (calculated > 0) return calculated;
 
-  return !Number.isNaN(direct) ? direct : 0;
+  return Number.isFinite(direct) ? Math.max(0, direct) : 0;
 };
 
-const formatOrderDate = (ord) => {
-  const raw = ord?.createdAt || ord?.date || ord?.orderDate;
-  if (!raw) return "Date not recorded";
+const formatDateValue = (raw, fallback = "Date not recorded") => {
+  if (!raw) return fallback;
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return String(raw);
   return parsed.toLocaleString("en-IN", {
@@ -207,6 +286,9 @@ const formatOrderDate = (ord) => {
     minute: "2-digit",
   });
 };
+
+const formatOrderDate = (ord) =>
+  formatDateValue(ord?.createdAt || ord?.date || ord?.orderDate);
 
 const getStatusBadgeClass = (status) => {
   switch (status) {
@@ -225,38 +307,135 @@ const getStatusBadgeClass = (status) => {
 
 const Orders = () => {
   const [orders, setOrders] = useState(() => getStoredOrders());
+  const [loading, setLoading] = useState(true);
+  const [updatingOrderId, setUpdatingOrderId] = useState(null);
   const [statusFilter, setStatusFilter] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedId, setExpandedId] = useState(null);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
+  const [pendingStatusChange, setPendingStatusChange] = useState(null);
   const [toast, setToast] = useState("");
+
+  const notify = useCallback((msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2800);
+  }, []);
+
+  const fetchOrders = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get("/orders");
+      const list = Array.isArray(data?.orders)
+        ? data.orders
+        : Array.isArray(data)
+        ? data
+        : [];
+      setOrders(list);
+      saveStoredOrders(list);
+    } catch {
+      // Keep stored orders fallback if endpoint is unavailable
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchOrders();
+  }, [fetchOrders]);
 
   useEffect(() => {
     saveStoredOrders(orders);
   }, [orders]);
 
   useEffect(() => {
-    if (!selectedOrderId) return;
+    if (!selectedOrderId && !pendingStatusChange) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [selectedOrderId]);
+  }, [selectedOrderId, pendingStatusChange]);
 
-  const notify = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(""), 2500);
+  // Step 1: Open confirmation popup before changing status
+  const requestStatusChange = (orderId, newStatus, currentStatus) => {
+    if (!newStatus || newStatus === currentStatus) return;
+    if (String(currentStatus || "").toLowerCase() === "cancelled") return;
+    if (updatingOrderId === orderId) return;
+
+    setPendingStatusChange({
+      orderId,
+      oldStatus: currentStatus || "Pending",
+      newStatus,
+    });
   };
 
-  const handleStatusChange = (orderId, newStatus) => {
-    setOrders((prev) =>
-      prev.map((ord, index) => {
-        const currentId = getOrderId(ord, index);
-        return currentId === orderId ? { ...ord, status: newStatus } : ord;
-      })
-    );
-    notify(`Order #${orderId} status "${newStatus}" update ho gaya.`);
+  // Step 2: Persist status to MongoDB after admin confirms
+  const handleConfirmStatusChange = async () => {
+    if (!pendingStatusChange) return;
+
+    const { orderId, newStatus } = pendingStatusChange;
+    const previousOrders = orders;
+
+    let targetId = "";
+    const optimisticOrders = orders.map((ord, index) => {
+      const currentId = getOrderId(ord, index);
+      if (currentId === orderId) {
+        targetId = getOrderDbId(ord) || currentId;
+        const isCancel = String(newStatus).toLowerCase() === "cancelled";
+        return {
+          ...ord,
+          status: newStatus,
+          cancelReason: isCancel ? ord?.cancelReason || "" : "",
+          cancelledAt: isCancel
+            ? ord?.cancelledAt || new Date().toISOString()
+            : null,
+        };
+      }
+      return ord;
+    });
+
+    if (!targetId) {
+      setPendingStatusChange(null);
+      notify("Order ID nahi mila.");
+      return;
+    }
+
+    setPendingStatusChange(null);
+    setOrders(optimisticOrders);
+    setUpdatingOrderId(orderId);
+
+    try {
+      const { data } = await api.patch(`/orders/${targetId}/status`, {
+        status: newStatus,
+      });
+
+      const updatedOrders = optimisticOrders.map((ord, index) => {
+        if (getOrderId(ord, index) !== orderId) return ord;
+        if (data?.order) {
+          return {
+            ...ord,
+            ...data.order,
+            status: data.order.status || newStatus,
+          };
+        }
+        return { ...ord, status: newStatus };
+      });
+
+      setOrders(updatedOrders);
+      saveStoredOrders(updatedOrders);
+      notify(`Order #${orderId} status "${newStatus}" DB mein update ho gaya.`);
+    } catch (err) {
+      setOrders(previousOrders);
+      saveStoredOrders(previousOrders);
+      notify(
+        err?.response?.data?.message ||
+          `DB mein status update nahi ho paaya (${
+            err?.response?.status || "error"
+          }).`
+      );
+    } finally {
+      setUpdatingOrderId(null);
+    }
   };
 
   const toggleExpand = (orderId, e) => {
@@ -265,28 +444,39 @@ const Orders = () => {
   };
 
   const enrichedOrders = useMemo(() => {
-    return orders.map((ord, idx) => {
+    return (Array.isArray(orders) ? orders : []).map((ord, idx) => {
       const ordId = getOrderId(ord, idx);
+      const dbId = getOrderDbId(ord);
       const customer = getCustomerInfo(ord, idx);
       const items = getOrderItems(ord);
       const total = getOrderTotal(ord, items);
-      const status = ord.status || "Pending";
+      const status = ord?.status || "Pending";
+      const cancelReason = String(
+        ord?.cancelReason || ord?.cancellationReason || ""
+      ).trim();
+      const cancelledAt = ord?.cancelledAt
+        ? formatDateValue(ord.cancelledAt, "")
+        : "";
       const totalUnits = items.reduce((acc, it) => acc + it.qty, 0);
       const paymentMethod =
-        ord.paymentMethod ||
-        ord.paymentMode ||
-        ord.payment?.method ||
+        ord?.paymentMethod ||
+        ord?.paymentMode ||
+        ord?.payment?.method ||
         "Pay at Store / UPI";
-      const notes = ord.notes || ord.note || ord.remark || "";
+      const notes =
+        ord?.orderNote || ord?.notes || ord?.note || ord?.remark || "";
 
       return {
         ord,
         idx,
         ordId,
+        dbId,
         customer,
         items,
         total,
         status,
+        cancelReason,
+        cancelledAt,
         totalUnits,
         paymentMethod,
         notes,
@@ -301,7 +491,7 @@ const Orders = () => {
 
     enrichedOrders.forEach(({ status, total }) => {
       if (status !== "Cancelled") {
-        revenue += total;
+        revenue += toSafeNumber(total, 0);
       }
       if (status === "Delivered" || status === "Ready for Pickup") {
         completedCount += 1;
@@ -321,19 +511,23 @@ const Orders = () => {
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    return enrichedOrders.filter(({ ordId, customer, items, status }) => {
-      const matchesStatus = statusFilter === "All" || status === statusFilter;
-      if (!matchesStatus) return false;
+    return enrichedOrders.filter(
+      ({ ordId, customer, items, status, cancelReason }) => {
+        const matchesStatus = statusFilter === "All" || status === statusFilter;
+        if (!matchesStatus) return false;
 
-      if (!q) return true;
-      const itemMatch = items.some((it) => it.title.toLowerCase().includes(q));
-      return (
-        String(ordId).toLowerCase().includes(q) ||
-        customer.name.toLowerCase().includes(q) ||
-        customer.phone.toLowerCase().includes(q) ||
-        itemMatch
-      );
-    });
+        if (!q) return true;
+        const itemMatch = items.some((it) => it.title.toLowerCase().includes(q));
+        return (
+          String(ordId).toLowerCase().includes(q) ||
+          customer.name.toLowerCase().includes(q) ||
+          customer.phone.toLowerCase().includes(q) ||
+          customer.fullAddress.toLowerCase().includes(q) ||
+          cancelReason.toLowerCase().includes(q) ||
+          itemMatch
+        );
+      }
+    );
   }, [enrichedOrders, statusFilter, searchQuery]);
 
   const activeOrder = useMemo(
@@ -341,6 +535,9 @@ const Orders = () => {
       enrichedOrders.find((entry) => entry.ordId === selectedOrderId) || null,
     [enrichedOrders, selectedOrderId]
   );
+
+  const isActiveOrderCancelled =
+    String(activeOrder?.status || "").toLowerCase() === "cancelled";
 
   return (
     <div className="space-y-5">
@@ -356,12 +553,24 @@ const Orders = () => {
           </p>
         </div>
 
-        {toast && (
-          <div className="inline-flex items-center gap-2 bg-emerald-600 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl shadow">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{toast}</span>
-          </div>
-        )}
+        <div className="flex items-center gap-2.5">
+          {toast && (
+            <div className="inline-flex items-center gap-2 bg-emerald-600 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl shadow">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{toast}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={fetchOrders}
+            disabled={loading}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 disabled:opacity-60 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            <span>{loading ? "Refreshing..." : "Refresh"}</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Summary Strip */}
@@ -432,7 +641,7 @@ const Orders = () => {
               Customer Orders ({filteredOrders.length})
             </h2>
             <p className="text-xs text-gray-500">
-              Order ID, customer name, phone ya product se search karein
+              Order ID, customer name, phone, pincode ya product se search karein
             </p>
           </div>
 
@@ -464,7 +673,11 @@ const Orders = () => {
         </div>
 
         {/* Orders List */}
-        {filteredOrders.length === 0 ? (
+        {loading && filteredOrders.length === 0 ? (
+          <p className="py-10 text-center text-sm font-semibold text-gray-500">
+            Orders load ho rahe hain...
+          </p>
+        ) : filteredOrders.length === 0 ? (
           <div className="py-12 text-center space-y-1.5">
             <Package className="w-8 h-8 text-gray-300 mx-auto" />
             <p className="text-sm font-bold text-gray-700">
@@ -484,10 +697,15 @@ const Orders = () => {
                 items,
                 total,
                 status,
+                cancelReason,
+                cancelledAt,
                 totalUnits,
                 paymentMethod,
               }) => {
                 const isExpanded = expandedId === ordId;
+                const isCancelled =
+                  String(status || "").toLowerCase() === "cancelled";
+                const isUpdating = updatingOrderId === ordId;
 
                 return (
                   <div
@@ -557,10 +775,16 @@ const Orders = () => {
                           <select
                             aria-label={`Change status for order ${ordId}`}
                             value={status}
+                            disabled={isCancelled || isUpdating}
                             onChange={(e) =>
-                              handleStatusChange(ordId, e.target.value)
+                              requestStatusChange(ordId, e.target.value, status)
                             }
-                            className="h-9 border border-gray-300 rounded-xl px-3 text-xs sm:text-sm font-bold text-gray-800 bg-white outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition cursor-pointer"
+                            title={
+                              isCancelled
+                                ? "Cancelled order ka status change nahi ho sakta"
+                                : "Order status change karein"
+                            }
+                            className="h-9 border border-gray-300 rounded-xl px-3 text-xs sm:text-sm font-bold text-gray-800 bg-white disabled:bg-gray-100 disabled:text-gray-400 disabled:opacity-70 disabled:cursor-not-allowed outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition cursor-pointer"
                           >
                             {ORDER_STATUSES.map((st) => (
                               <option key={st} value={st}>
@@ -584,6 +808,26 @@ const Orders = () => {
                         </div>
                       </div>
                     </div>
+
+                    {/* Cancellation Reason Banner on Card */}
+                    {isCancelled && (
+                      <div className="mx-4 sm:mx-5 mt-3.5 px-3.5 py-2.5 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-900 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <span className="font-extrabold text-red-700">
+                            Cancellation Reason:{" "}
+                          </span>
+                          <span className="font-semibold">
+                            {cancelReason || "Reason not provided"}
+                          </span>
+                          {cancelledAt && (
+                            <span className="text-[11px] text-red-600/80 ml-2">
+                              ({cancelledAt})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Items Preview Strip */}
                     <div className="p-4 sm:px-5 space-y-2.5">
@@ -666,11 +910,19 @@ const Orders = () => {
 
                         <div className="bg-white rounded-xl border border-gray-200 p-3">
                           <p className="font-bold text-gray-400 uppercase text-[10px] tracking-wider">
-                            Pickup / Delivery Location
+                            {isCancelled
+                              ? "Cancellation Details"
+                              : "Pickup / Delivery Location"}
                           </p>
-                          <p className="font-semibold text-gray-800 mt-1">
-                            {customer.fullAddress}
-                          </p>
+                          {isCancelled ? (
+                            <p className="font-semibold text-red-700 mt-1">
+                              {cancelReason || "Reason not provided"}
+                            </p>
+                          ) : (
+                            <p className="font-semibold text-gray-800 mt-1">
+                              {customer.fullAddress}
+                            </p>
+                          )}
                         </div>
                       </div>
                     )}
@@ -723,6 +975,26 @@ const Orders = () => {
 
             {/* Scrollable Detail Body */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-6 flex-1">
+              {/* Cancellation Reason Banner in Modal */}
+              {isActiveOrderCancelled && (
+                <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-red-600">
+                      Order Cancellation Reason
+                    </p>
+                    <p className="text-sm font-bold text-red-900">
+                      {activeOrder.cancelReason || "Reason not provided"}
+                    </p>
+                    {activeOrder.cancelledAt && (
+                      <p className="text-[11px] text-red-700">
+                        Cancelled on: {activeOrder.cancelledAt}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Customer, Delivery & Payment Cards */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
                 <div className="p-4 rounded-xl border border-gray-200 bg-gray-50/60 space-y-2">
@@ -892,10 +1164,23 @@ const Orders = () => {
                 <select
                   id="modal-order-status"
                   value={activeOrder.status}
-                  onChange={(e) =>
-                    handleStatusChange(activeOrder.ordId, e.target.value)
+                  disabled={
+                    isActiveOrderCancelled ||
+                    updatingOrderId === activeOrder.ordId
                   }
-                  className="h-9 border border-gray-300 rounded-xl px-3 text-xs sm:text-sm font-bold text-gray-900 bg-white outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition cursor-pointer"
+                  onChange={(e) =>
+                    requestStatusChange(
+                      activeOrder.ordId,
+                      e.target.value,
+                      activeOrder.status
+                    )
+                  }
+                  title={
+                    isActiveOrderCancelled
+                      ? "Cancelled order ka status change nahi ho sakta"
+                      : "Order status change karein"
+                  }
+                  className="h-9 border border-gray-300 rounded-xl px-3 text-xs sm:text-sm font-bold text-gray-900 bg-white disabled:bg-gray-100 disabled:text-gray-400 disabled:opacity-70 disabled:cursor-not-allowed outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition cursor-pointer"
                 >
                   {ORDER_STATUSES.map((st) => (
                     <option key={st} value={st}>
@@ -911,6 +1196,72 @@ const Orders = () => {
                 className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-gray-700 bg-white border border-gray-300 hover:bg-gray-100 transition cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Status Change Popup */}
+      {pendingStatusChange && (
+        <div
+          onClick={() => setPendingStatusChange(null)}
+          className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-gray-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-orange-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-black">
+                  Confirm Status Change
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingStatusChange(null)}
+                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                aria-label="Close confirmation popup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs sm:text-sm text-gray-700">
+              <p>
+                Kya aap{" "}
+                <strong className="text-gray-900">
+                  Order #{pendingStatusChange.orderId}
+                </strong>{" "}
+                ka status{" "}
+                <span className="font-bold text-gray-800">
+                  "{pendingStatusChange.oldStatus}"
+                </span>{" "}
+                se badal kar{" "}
+                <strong className="text-orange-600">
+                  "{pendingStatusChange.newStatus}"
+                </strong>{" "}
+                karna chahte hain?
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingStatusChange(null)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmStatusChange}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+              >
+                Confirm Change
               </button>
             </div>
           </div>

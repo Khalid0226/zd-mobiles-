@@ -1,12 +1,22 @@
 import bcrypt from "bcryptjs";
 import User from "../models/User.js";
 
+const DEFAULT_ADDRESS = "Gomtipur, Ahmedabad, Gujarat";
+const DEFAULT_PINCODE = "380021";
+
+const normalizePincode = (rawPin, fallback = DEFAULT_PINCODE) => {
+  if (rawPin === undefined || rawPin === null) return fallback;
+  const digits = String(rawPin).replace(/\D/g, "").slice(0, 6);
+  return digits;
+};
+
 const sanitizeUser = (user) => ({
   _id: user._id,
   name: user.name,
   phone: user.phone,
   email: user.email || "",
-  address: user.address || "Gomtipur, Ahmedabad, Gujarat",
+  address: user.address || DEFAULT_ADDRESS,
+  pincode: user.pincode || DEFAULT_PINCODE,
   role: user.role,
   createdAt: user.createdAt,
 });
@@ -14,14 +24,18 @@ const sanitizeUser = (user) => ({
 // POST /api/auth/register
 export const registerUser = async (req, res) => {
   try {
-    const { name, phone, email, address, cityArea, password } = req.body || {};
+    const { name, phone, email, address, cityArea, pincode, password } =
+      req.body || {};
 
     const cleanName = String(name ?? "").trim();
     const cleanPhone = String(phone ?? "").trim();
     const cleanEmail = String(email ?? "").trim().toLowerCase();
     const cleanAddress =
-      String(address ?? cityArea ?? "").trim() ||
-      "Gomtipur, Ahmedabad, Gujarat";
+      String(address ?? cityArea ?? "").trim() || DEFAULT_ADDRESS;
+    const cleanPincode =
+      pincode !== undefined
+        ? normalizePincode(pincode, "")
+        : DEFAULT_PINCODE;
     const cleanPassword = String(password ?? "");
 
     if (!cleanName || !cleanPhone || !cleanPassword) {
@@ -35,6 +49,13 @@ export const registerUser = async (req, res) => {
       return res.status(400).json({
         ok: false,
         message: "Password kam se kam 6 characters ka hona chahiye.",
+      });
+    }
+
+    if (cleanPincode && !/^\d{6}$/.test(cleanPincode)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Pincode 6 digits ka hona chahiye (e.g. 380021).",
       });
     }
 
@@ -59,6 +80,7 @@ export const registerUser = async (req, res) => {
       phone: cleanPhone,
       email: cleanEmail,
       address: cleanAddress,
+      pincode: cleanPincode || DEFAULT_PINCODE,
       password: hashedPassword,
       role: "customer",
     });
@@ -173,7 +195,7 @@ export const getMe = async (req, res) => {
 // PUT /api/auth/profile
 export const updateProfile = async (req, res) => {
   try {
-    const { name, phone, email, address } = req.body || {};
+    const { name, phone, email, address, pincode } = req.body || {};
 
     const cleanName = String(name ?? req.user.name).trim();
     const cleanPhone = String(phone ?? req.user.phone).trim();
@@ -182,11 +204,22 @@ export const updateProfile = async (req, res) => {
         ? String(email).trim().toLowerCase()
         : req.user.email || "";
     const cleanAddress = String(address ?? req.user.address).trim();
+    const cleanPincode =
+      pincode !== undefined
+        ? normalizePincode(pincode, "")
+        : req.user.pincode || DEFAULT_PINCODE;
 
     if (!cleanName || !cleanPhone) {
       return res.status(400).json({
         ok: false,
         message: "Full name aur mobile number zaroori hai.",
+      });
+    }
+
+    if (cleanPincode && !/^\d{6}$/.test(cleanPincode)) {
+      return res.status(400).json({
+        ok: false,
+        message: "Pincode 6 digits ka hona chahiye (e.g. 380021).",
       });
     }
 
@@ -207,8 +240,10 @@ export const updateProfile = async (req, res) => {
     req.user.name = cleanName;
     req.user.phone = cleanPhone;
     req.user.email = cleanEmail;
-    req.user.address =
-      cleanAddress || req.user.address || "Gomtipur, Ahmedabad, Gujarat";
+    req.user.address = cleanAddress || req.user.address || DEFAULT_ADDRESS;
+    if (pincode !== undefined) {
+      req.user.pincode = cleanPincode;
+    }
 
     const updatedUser = await req.user.save();
     const safeUser = sanitizeUser(updatedUser);

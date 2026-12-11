@@ -13,36 +13,47 @@ import {
   ChevronRight,
   Award,
   RefreshCw,
+  Hash,
 } from "lucide-react";
 import api from "../../../api/axios";
+
+const toSafeNumber = (val, fallback = 0) => {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+};
 
 const getOrderItems = (ord) => {
   if (Array.isArray(ord?.items) && ord.items.length > 0) {
     return ord.items.map((item, idx) => ({
       id: item?._id || item?.id || `it_${idx}`,
       title: item?.title || item?.name || "Store Item",
-      qty: Math.max(1, Number(item?.qty ?? item?.quantity ?? 1) || 1),
-      price: Number(item?.price ?? item?.sellingPrice ?? 0) || 0,
+      qty: Math.max(1, Math.floor(toSafeNumber(item?.qty ?? item?.quantity, 1) || 1)),
+      price: Math.max(0, toSafeNumber(item?.price ?? item?.sellingPrice, 0)),
     }));
   }
   return [
     {
       id: "single_item",
       title: ord?.productTitle || ord?.title || "Store Item",
-      qty: Math.max(1, Number(ord?.qty ?? ord?.quantity ?? 1) || 1),
-      price: Number(ord?.price ?? 0) || 0,
+      qty: Math.max(1, Math.floor(toSafeNumber(ord?.qty ?? ord?.quantity, 1) || 1)),
+      price: Math.max(0, toSafeNumber(ord?.price, 0)),
     },
   ];
 };
 
 const getOrderAmount = (ord, items) => {
-  const direct = Number(ord?.totalAmount ?? ord?.total ?? ord?.amount ?? NaN);
-  if (!Number.isNaN(direct) && direct > 0) return direct;
+  const rawVal = ord?.totalAmount ?? ord?.total ?? ord?.amount;
+  const direct =
+    rawVal !== undefined && rawVal !== null && rawVal !== ""
+      ? toSafeNumber(rawVal, NaN)
+      : NaN;
+
+  if (Number.isFinite(direct) && direct > 0) return direct;
 
   const calculated = items.reduce((sum, item) => sum + item.price * item.qty, 0);
   if (calculated > 0) return calculated;
 
-  return !Number.isNaN(direct) ? direct : 0;
+  return Number.isFinite(direct) ? Math.max(0, direct) : 0;
 };
 
 const getInitials = (name = "") => {
@@ -94,46 +105,61 @@ const normalizeCustomer = (raw, index) => {
     addrObj.area ||
     addrObj.city ||
     (typeof raw?.address === "string" ? raw.address : "") ||
-    "Gomtipur, Ahmedabad"
+    "Not provided"
+  ).trim();
+  const pincode = String(
+    raw?.pincode ?? addrObj.pincode ?? addrObj.zip ?? ""
   ).trim();
 
-  const ordersCount = Number(stats.ordersCount ?? ordersHistory.length) || 0;
-  const productsCount =
-    Number(
-      stats.productsOrdered ??
-        ordersHistory
-          .filter((o) => String(o.status).toLowerCase() !== "cancelled")
-          .reduce((sum, o) => sum + o.unitsInOrder, 0)
-    ) || 0;
-  const deliveredCount =
-    Number(
-      stats.deliveredOrders ??
-        ordersHistory.filter(
-          (o) => String(o.status).toLowerCase() === "delivered"
-        ).length
-    ) || 0;
-  const cancelledCount =
-    Number(
-      stats.cancelledOrders ??
-        ordersHistory.filter(
-          (o) => String(o.status).toLowerCase() === "cancelled"
-        ).length
-    ) || 0;
-  const totalSpent =
-    Number(
-      stats.totalSpend ??
-        ordersHistory
-          .filter((o) => String(o.status).toLowerCase() !== "cancelled")
-          .reduce((sum, o) => sum + o.amount, 0)
-    ) || 0;
+  const ordersCount = Math.max(
+    0,
+    toSafeNumber(stats.ordersCount, ordersHistory.length)
+  );
+  const productsCount = Math.max(
+    0,
+    toSafeNumber(
+      stats.productsOrdered,
+      ordersHistory
+        .filter((o) => String(o.status).toLowerCase() !== "cancelled")
+        .reduce((sum, o) => sum + o.unitsInOrder, 0)
+    )
+  );
+  const deliveredCount = Math.max(
+    0,
+    toSafeNumber(
+      stats.deliveredOrders,
+      ordersHistory.filter(
+        (o) => String(o.status).toLowerCase() === "delivered"
+      ).length
+    )
+  );
+  const cancelledCount = Math.max(
+    0,
+    toSafeNumber(
+      stats.cancelledOrders,
+      ordersHistory.filter(
+        (o) => String(o.status).toLowerCase() === "cancelled"
+      ).length
+    )
+  );
+  const totalSpent = Math.max(
+    0,
+    toSafeNumber(
+      stats.totalSpend,
+      ordersHistory
+        .filter((o) => String(o.status).toLowerCase() !== "cancelled")
+        .reduce((sum, o) => sum + o.amount, 0)
+    )
+  );
 
   return {
     id: String(raw?._id || raw?.id || `cust_${index + 1}`),
     role: String(raw?.role || "customer").toLowerCase(),
-    name: (raw?.name || `Customer #${index + 1}`).trim(),
+    name: String(raw?.name || `Customer #${index + 1}`).trim(),
     phone: String(raw?.phone || raw?.mobile || "").trim() || "Not provided",
     email: String(raw?.email || "").trim() || "Not provided",
     area,
+    pincode: pincode || "Not provided",
     ordersCount,
     productsCount,
     deliveredCount,
@@ -163,7 +189,9 @@ const Customers = () => {
         : [];
 
       const customerOnly = list
-        .filter((item) => String(item?.role || "customer").toLowerCase() === "customer")
+        .filter(
+          (item) => String(item?.role || "customer").toLowerCase() === "customer"
+        )
         .map((item, idx) => normalizeCustomer(item, idx))
         .sort((a, b) => b.totalSpent - a.totalSpent);
 
@@ -210,7 +238,8 @@ const Customers = () => {
         c.name.toLowerCase().includes(q) ||
         c.phone.toLowerCase().includes(q) ||
         c.email.toLowerCase().includes(q) ||
-        c.area.toLowerCase().includes(q)
+        c.area.toLowerCase().includes(q) ||
+        c.pincode.toLowerCase().includes(q)
     );
   }, [customers, searchQuery]);
 
@@ -222,10 +251,13 @@ const Customers = () => {
   const summaryStats = useMemo(() => {
     if (apiSummary) {
       return {
-        totalCustomers: Number(apiSummary.totalCustomers ?? customers.length) || 0,
-        totalProducts: Number(apiSummary.productsOrdered ?? 0) || 0,
-        totalDelivered: Number(apiSummary.deliveredOrders ?? 0) || 0,
-        totalCancelled: Number(apiSummary.cancelledOrders ?? 0) || 0,
+        totalCustomers: Math.max(
+          0,
+          toSafeNumber(apiSummary.totalCustomers, customers.length)
+        ),
+        totalProducts: Math.max(0, toSafeNumber(apiSummary.productsOrdered, 0)),
+        totalDelivered: Math.max(0, toSafeNumber(apiSummary.deliveredOrders, 0)),
+        totalCancelled: Math.max(0, toSafeNumber(apiSummary.cancelledOrders, 0)),
       };
     }
 
@@ -256,8 +288,8 @@ const Customers = () => {
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
             Har customer (<code className="text-xs">role: customer</code>) ke
-            ordered products, delivered orders, cancelled orders aur total spend
-            ki poori detail
+            address, pincode, ordered products, delivered orders, cancelled orders
+            aur total spend ki poori detail
           </p>
         </div>
 
@@ -339,8 +371,8 @@ const Customers = () => {
               Customers ({filteredCustomers.length})
             </h2>
             <p className="text-xs text-gray-500">
-              Card par click karke customer ki full order &amp; product history
-              dekhein
+              Card par click karke customer ki full profile, pincode &amp; order
+              history dekhein
             </p>
           </div>
 
@@ -350,8 +382,8 @@ const Customers = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search customer, phone, area..."
-              className="w-full sm:w-64 h-9 pl-9 pr-3 border border-gray-300 rounded-xl text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+              placeholder="Search name, phone, area, pincode..."
+              className="w-full sm:w-72 h-9 pl-9 pr-3 border border-gray-300 rounded-xl text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
             />
           </div>
         </div>
@@ -389,7 +421,7 @@ const Customers = () => {
                   }}
                   className="border border-gray-200 hover:border-orange-300 hover:shadow-md rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-white via-white to-orange-50/20 transition cursor-pointer group flex flex-col xl:flex-row xl:items-center justify-between gap-4"
                 >
-                  {/* Left: Avatar + Name + Contact */}
+                  {/* Left: Avatar + Name + Contact + Address + Pincode */}
                   <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                     <div className="w-11 h-11 rounded-xl bg-slate-900 group-hover:bg-orange-500 text-white font-black text-xs sm:text-sm flex items-center justify-center shrink-0 shadow-xs transition">
                       {getInitials(c.name)}
@@ -416,6 +448,10 @@ const Customers = () => {
                         <span className="inline-flex items-center gap-1.5">
                           <MapPin className="w-3.5 h-3.5 text-gray-400" />
                           {c.area}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-gray-700">
+                          <Hash className="w-3.5 h-3.5 text-orange-500" />
+                          PIN: {c.pincode}
                         </span>
                       </div>
                     </div>
@@ -493,7 +529,7 @@ const Customers = () => {
                     {activeCustomer.name}
                   </h3>
                   <p className="text-xs text-slate-300">
-                    Customer Purchase &amp; Fulfillment Summary
+                    Customer Profile, Pincode &amp; Fulfillment Summary
                   </p>
                 </div>
               </div>
@@ -509,8 +545,8 @@ const Customers = () => {
 
             {/* Modal Body */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
-              {/* Contact & Location */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              {/* Contact, Pincode & Location */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
                   <p className="text-[10px] font-extrabold uppercase text-gray-400">
                     Phone
@@ -528,6 +564,16 @@ const Customers = () => {
                   <p className="font-bold text-gray-900 mt-1 flex items-center gap-1.5 break-all">
                     <Mail className="w-3.5 h-3.5 text-orange-600 shrink-0" />
                     {activeCustomer.email}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                  <p className="text-[10px] font-extrabold uppercase text-gray-400">
+                    Pincode
+                  </p>
+                  <p className="font-bold text-gray-900 mt-1 flex items-center gap-1.5">
+                    <Hash className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                    {activeCustomer.pincode}
                   </p>
                 </div>
 

@@ -1,72 +1,96 @@
-import mongoose from "mongoose";
 import User from "../models/User.js";
+import Order from "../models/Order.js";
+
+const normalizePhone = (val = "") => String(val).replace(/\D/g, "").trim();
+const normalizeEmail = (val = "") => String(val).trim().toLowerCase();
+
+const emptyStats = () => ({
+  ordersCount: 0,
+  productsOrdered: 0,
+  deliveredOrders: 0,
+  cancelledOrders: 0,
+  totalSpend: 0,
+  orders: [],
+});
 
 // GET /api/admin/customers
 export const getCustomers = async (req, res) => {
   try {
-    const customers = await User.find({ role: "customer" })
-      .select("-password")
-      .sort({ createdAt: -1 })
-      .lean();
+    const [customers, orders] = await Promise.all([
+      User.find({ role: "customer" })
+        .select("-password")
+        .sort({ createdAt: -1 })
+        .lean(),
+      Order.find({}).sort({ createdAt: -1 }).lean(),
+    ]);
 
-    let ordersByUser = new Map();
+    const idToCustomerId = new Map();
+    const emailToCustomerId = new Map();
+    const phoneToCustomerId = new Map();
+    const statsByCustomerId = new Map();
 
-    if (mongoose.models.Order) {
-      const Order = mongoose.model("Order");
-      const orders = await Order.find({}).lean();
+    for (const cust of customers) {
+      const custId = String(cust._id);
+      statsByCustomerId.set(custId, emptyStats());
+      idToCustomerId.set(custId, custId);
 
-      for (const ord of orders) {
-        const key = String(ord.userId || ord.user || ord.customerId || "");
-        if (!key) continue;
+      const emailKey = normalizeEmail(cust.email);
+      if (emailKey && !emailToCustomerId.has(emailKey)) {
+        emailToCustomerId.set(emailKey, custId);
+      }
 
-        if (!ordersByUser.has(key)) {
-          ordersByUser.set(key, {
-            ordersCount: 0,
-            productsOrdered: 0,
-            deliveredOrders: 0,
-            cancelledOrders: 0,
-            totalSpend: 0,
-            orders: [],
-          });
-        }
-
-        const entry = ordersByUser.get(key);
-        const status = String(ord.status || "").toLowerCase();
-        const itemsQty = Array.isArray(ord.items)
-          ? ord.items.reduce((sum, it) => sum + (Number(it.qty) || 1), 0)
-          : 0;
-        const amount = Number(ord.totalAmount ?? ord.total ?? 0) || 0;
-
-        entry.ordersCount += 1;
-        if (status !== "cancelled") {
-          entry.productsOrdered += itemsQty;
-          entry.totalSpend += amount;
-        }
-        if (status === "delivered") {
-          entry.deliveredOrders += 1;
-        }
-        if (status === "cancelled") {
-          entry.cancelledOrders += 1;
-        }
-        entry.orders.push(ord);
+      const phoneKey = normalizePhone(cust.phone || cust.mobile);
+      if (phoneKey && !phoneToCustomerId.has(phoneKey)) {
+        phoneToCustomerId.set(phoneKey, custId);
       }
     }
 
-    const enrichedCustomers = customers.map((cust) => {
-      const stats = ordersByUser.get(String(cust._id)) || {
-        ordersCount: 0,
-        productsOrdered: 0,
-        deliveredOrders: 0,
-        cancelledOrders: 0,
-        totalSpend: 0,
-        orders: [],
-      };
+    for (const ord of orders) {
+      const rawUserId = String(ord.userId || ord.user || ord.customerId || "");
+      const emailKey = normalizeEmail(ord.customerEmail || ord.email);
+      const phoneKey = normalizePhone(ord.customerPhone || ord.phone);
 
-      return {
-        ...cust,
-        stats,
-      };
-    });
+      const matchedCustId =
+        (rawUserId && idToCustomerId.get(rawUserId)) ||
+        (emailKey && emailToCustomerId.get(emailKey)) ||
+        (phoneKey && phoneToCustomerId.get(phoneKey)) ||
+        "";
+
+      if (!matchedCustId) continue;
+
+      const entry = statsByCustomerId.get(matchedCustId);
+      if (!entry) continue;
+
+      const status = String(ord.status || "").toLowerCase();
+      const itemsQty = Array.isArray(ord.items)
+        ? ord.items.reduce(
+            (sum, it) => sum + Math.max(1, Number(it.qty ?? it.quantity) || 1),
+            0
+          )
+        : 0;
+      const amount = Number(ord.totalAmount ?? ord.total ?? 0) || 0;
+
+      entry.ordersCount += 1;
+      if (status !== "cancelled") {
+        entry.productsOrdered += itemsQty;
+        entry.totalSpend += amount;
+      }
+      if (status === "delivered") {
+        entry.deliveredOrders += 1;
+      }
+      if (status === "cancelled") {
+        entry.cancelledOrders += 1;
+      }
+      entry.orders.push(ord);
+    }
+
+    const enrichedCustomers = customers.map((cust) => ({
+      ...cust,
+      pincode: String(
+        cust.pincode ?? cust.address?.pincode ?? cust.address?.zip ?? ""
+      ).trim(),
+      stats: statsByCustomerId.get(String(cust._id)) || emptyStats(),
+    }));
 
     const summary = enrichedCustomers.reduce(
       (acc, c) => {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
 import {
   Star,
   ShoppingCart,
@@ -11,19 +11,9 @@ import {
   Minus,
   Plus,
 } from "lucide-react";
+import api from "../api/axios";
 import { mockProducts } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
-
-const fallbackGalleryPool = [
-  "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1592899677977-9c10ca588bbd?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1601593346740-925612772716?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1583394838336-acd977736f90?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1546868871-7041f2a55e12?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1616348436168-de43ad0db179?auto=format&fit=crop&w=900&q=80",
-  "https://images.unsplash.com/photo-1585060544812-6b45742d762f?auto=format&fit=crop&w=900&q=80",
-];
 
 const COLOR_DOT_MAP = {
   burgundy: "#581c24",
@@ -50,6 +40,17 @@ const COLOR_DOT_MAP = {
 
 const ZOOM_SCALE = 2.4;
 
+const parseStrictNumber = (val, fallback = 0) => {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? val : fallback;
+  }
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(String(val).trim());
+  return Number.isFinite(num) ? num : fallback;
+};
+
 const formatSpecLabel = (key) =>
   String(key || "")
     .replace(/([A-Z])/g, " $1")
@@ -72,14 +73,6 @@ const extractColorFromTitle = (title = "") => {
   return "";
 };
 
-const extractStorageFromTitle = (title = "") => {
-  const match = String(title).match(
-    /\([^,)]*,\s*([^)]*(?:GB|TB|RAM|ROM)[^)]*)\)/i
-  );
-  if (match && match[1]) return match[1].trim();
-  return "";
-};
-
 const getProductColors = (product) => {
   if (!product) return [];
   const list = Array.isArray(product.colors)
@@ -92,112 +85,77 @@ const getProductColors = (product) => {
     : [];
 
   const titleColor = extractColorFromTitle(product.title || product.name || "");
-  const primary = product.color
-    ? String(product.color).trim()
-    : titleColor;
+  const primary = product.color ? String(product.color).trim() : titleColor;
 
-  const defaults = [
-    "Onyx Black",
-    "Midnight Black",
-    "Titanium Silver",
-    "Deep Blue",
-  ];
-
-  const merged = [primary, ...list, ...defaults].filter(Boolean);
-  return Array.from(new Set(merged)).slice(0, 6);
+  return Array.from(new Set([primary, ...list].filter(Boolean)));
 };
 
-const getProductVariants = (product, basePrice = 0, baseMrp = 0, stockVal = 10) => {
-  if (!product) return [];
+const getProductVariants = (
+  product,
+  basePrice = 0,
+  baseMrp = 0,
+  stockVal = 0
+) => {
+  if (!product || !Array.isArray(product.variants)) return [];
 
-  if (Array.isArray(product.variants) && product.variants.length > 0) {
-    return product.variants
-      .map((v) => {
-        if (!v) return null;
-        if (typeof v === "string") {
-          return {
-            label: v.trim(),
-            priceDelta: 0,
-            mrp: baseMrp,
-            inStock: stockVal > 0,
-          };
-        }
-        const label = String(v.label || v.name || "").trim();
-        if (!label) return null;
-        const delta =
-          v.priceDelta !== undefined && v.priceDelta !== ""
-            ? Number(v.priceDelta) || 0
-            : v.price !== undefined && v.price !== ""
-            ? (Number(v.price) || 0) - basePrice
-            : 0;
-        const vMrp =
-          v.mrp !== undefined && v.mrp !== ""
-            ? Number(v.mrp) || 0
-            : baseMrp > basePrice
-            ? Math.max(0, baseMrp + delta)
-            : 0;
-        const vStock =
-          v.stock !== undefined && v.stock !== ""
-            ? Number(v.stock)
-            : v.inStock !== undefined
-            ? Boolean(v.inStock)
-              ? stockVal
-              : 0
-            : stockVal;
+  return product.variants
+    .map((v) => {
+      if (!v) return null;
+      if (typeof v === "string") {
+        const clean = v.trim();
+        if (!clean) return null;
         return {
-          label,
-          priceDelta: delta,
-          mrp: vMrp,
-          inStock: vStock > 0,
+          label: clean,
+          priceDelta: 0,
+          mrp: baseMrp,
+          inStock: stockVal > 0,
         };
-      })
-      .filter(Boolean);
+      }
+      const label = String(v.label || v.name || "").trim();
+      if (!label) return null;
+
+      const delta =
+        v.priceDelta !== undefined && v.priceDelta !== ""
+          ? parseStrictNumber(v.priceDelta, 0)
+          : v.price !== undefined && v.price !== ""
+          ? parseStrictNumber(v.price, basePrice) - basePrice
+          : 0;
+
+      const vMrp =
+        v.mrp !== undefined && v.mrp !== ""
+          ? Math.max(0, parseStrictNumber(v.mrp, 0))
+          : baseMrp > basePrice
+          ? Math.max(0, baseMrp + delta)
+          : 0;
+
+      const vStock =
+        v.stock !== undefined && v.stock !== ""
+          ? parseStrictNumber(v.stock, 0)
+          : v.inStock !== undefined
+          ? Boolean(v.inStock)
+            ? stockVal
+            : 0
+          : stockVal;
+
+      return {
+        label,
+        priceDelta: delta,
+        mrp: vMrp,
+        inStock: vStock > 0,
+      };
+    })
+    .filter(Boolean);
+};
+
+const getColorImageLookup = (colorImages, colorName) => {
+  if (!colorImages || !colorName) return "";
+  if (colorImages instanceof Map) {
+    return String(colorImages.get(colorName) || "").trim();
   }
-
-  const category = String(product.category || "").toLowerCase();
-  const titleStr = String(product.title || product.name || "");
-  const titleStorage = extractStorageFromTitle(titleStr);
-  const explicitStorage =
-    product.storage || product.ram || titleStorage || "";
-
-  const isPhoneOrStorage =
-    category.includes("phone") ||
-    category.includes("mobile") ||
-    category.includes("tablet") ||
-    category.includes("laptop") ||
-    Boolean(explicitStorage);
-
-  if (!isPhoneOrStorage) {
-    return [];
+  if (typeof colorImages === "object") {
+    return String(colorImages[colorName] || "").trim();
   }
-
-  const primaryLabel = explicitStorage || "8GB RAM, 256GB Storage";
-  const secondaryLabel =
-    primaryLabel === "8GB RAM, 128GB Storage"
-      ? "8GB RAM, 256GB Storage"
-      : "8GB RAM, 128GB Storage";
-  const thirdLabel =
-    primaryLabel === "12GB RAM, 512GB Storage"
-      ? "16GB RAM, 1TB Storage"
-      : "12GB RAM, 512GB Storage";
-
-  const deltaFor = (lbl) => {
-    if (lbl === primaryLabel) return 0;
-    if (lbl.includes("128GB")) return -3500;
-    if (lbl.includes("512GB")) return 6500;
-    if (lbl.includes("1TB") || lbl.includes("2TB")) return 15000;
-    return 3000;
-  };
-
-  return [primaryLabel, secondaryLabel, thirdLabel].map((lbl) => {
-    const d = deltaFor(lbl);
-    return {
-      label: lbl,
-      priceDelta: d,
-      mrp: baseMrp > basePrice ? Math.max(0, baseMrp + d) : 0,
-      inStock: stockVal > 0,
-    };
-  });
+  return "";
 };
 
 const getProductDescription = (product) => {
@@ -216,7 +174,8 @@ const getDetailRows = (
   effectivePrice,
   mrpPrice,
   selectedColor,
-  selectedVariantLabel
+  selectedVariantLabel,
+  stockNum
 ) => {
   if (!product) return [];
 
@@ -241,8 +200,6 @@ const getDetailRows = (
       }
     });
   }
-
-  const stockNum = Number(product.stock ?? 10);
 
   pushRow("Product ID / SKU", product._id || product.id || "ZD-ITEM");
   pushRow("Brand", product.brand || "ZD Mobile");
@@ -305,6 +262,8 @@ const getDetailRows = (
     "reviewsCount",
     "description",
     "desc",
+    "highlights",
+    "features",
     "specs",
     "color",
     "colors",
@@ -318,6 +277,9 @@ const getDetailRows = (
     "battery",
     "warranty",
     "inTheBox",
+    "createdAt",
+    "updatedAt",
+    "__v",
   ]);
 
   Object.entries(product).forEach(([key, val]) => {
@@ -331,18 +293,101 @@ const getDetailRows = (
   return rows;
 };
 
+const readCachedCatalog = () => {
+  try {
+    const homeRaw = sessionStorage.getItem("zd_home_products_cache_v1");
+    const shopRaw = sessionStorage.getItem("zd_shop_products_cache_v1");
+    const homeList = homeRaw ? JSON.parse(homeRaw) : [];
+    const shopList = shopRaw ? JSON.parse(shopRaw) : [];
+    const merged = [
+      ...(Array.isArray(homeList) ? homeList : []),
+      ...(Array.isArray(shopList) ? shopList : []),
+    ];
+    return merged.length > 0 ? merged : mockProducts;
+  } catch {
+    return mockProducts;
+  }
+};
+
 const ProductDetail = ({ onAddToCart }) => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
 
-  const product =
-    mockProducts.find((item) => String(item._id) === String(id)) ||
-    mockProducts[0];
+  const initialList = useMemo(() => readCachedCatalog(), []);
+  const [catalog, setCatalog] = useState(initialList);
+  const [product, setProduct] = useState(() => {
+    if (location.state?.product) return location.state.product;
+    return (
+      initialList.find((item) => String(item._id || item.id) === String(id)) ||
+      null
+    );
+  });
+  const [loadingProduct, setLoadingProduct] = useState(!product);
+
+  useEffect(() => {
+    let active = true;
+
+    const cachedMatch =
+      location.state?.product ||
+      catalog.find((item) => String(item._id || item.id) === String(id)) ||
+      mockProducts.find((item) => String(item._id || item.id) === String(id)) ||
+      null;
+
+    if (cachedMatch) {
+      setProduct(cachedMatch);
+      setLoadingProduct(false);
+    } else {
+      setLoadingProduct(true);
+    }
+
+    const fetchLiveProduct = async () => {
+      try {
+        const { data } = await api.get("/products");
+        const list = Array.isArray(data?.products)
+          ? data.products
+          : Array.isArray(data)
+          ? data
+          : [];
+
+        if (!active) return;
+        if (list.length > 0) {
+          setCatalog(list);
+          const found = list.find(
+            (item) => String(item._id || item.id) === String(id)
+          );
+          if (found) {
+            setProduct(found);
+          }
+        }
+      } catch {
+        // Fallback to cached/mock product
+      } finally {
+        if (active) setLoadingProduct(false);
+      }
+    };
+
+    fetchLiveProduct();
+
+    return () => {
+      active = false;
+    };
+  }, [id, location.state]);
 
   const productColors = useMemo(() => getProductColors(product), [product]);
-  const basePrice = Number(product?.sellingPrice ?? product?.price ?? 0);
-  const baseMrp = Number(product?.mrp ?? 0);
-  const stockNum = Number(product?.stock ?? 10);
+  const basePrice = Math.max(
+    0,
+    parseStrictNumber(
+      product?.price ?? product?.sellingPrice ?? product?.offerPrice,
+      0
+    )
+  );
+  const baseMrp = Math.max(
+    0,
+    parseStrictNumber(product?.mrp ?? product?.originalPrice, basePrice)
+  );
+  const stockNum = Math.max(0, parseStrictNumber(product?.stock, 0));
+
   const productVariants = useMemo(
     () => getProductVariants(product, basePrice, baseMrp, stockNum),
     [product, basePrice, baseMrp, stockNum]
@@ -356,7 +401,6 @@ const ProductDetail = ({ onAddToCart }) => {
   const [quantity, setQuantity] = useState(1);
   const [addedToast, setAddedToast] = useState(false);
 
-  // Amazon-style hover zoom preview state inside product detail area
   const imgBoxRef = useRef(null);
   const zoomPanelRef = useRef(null);
   const [isZooming, setIsZooming] = useState(false);
@@ -393,42 +437,24 @@ const ProductDetail = ({ onAddToCart }) => {
     const baseImages = [
       ...(Array.isArray(product.images) ? product.images : []),
       product.image,
-    ].filter(Boolean);
+    ]
+      .map((img) => (typeof img === "string" ? img.trim() : img?.url || ""))
+      .filter(Boolean);
 
-    const uniqueBase = [...new Set(baseImages)];
-
-    const idNum = String(product._id || "1")
-      .split("")
-      .reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
-
-    const shift = idNum % fallbackGalleryPool.length;
-    const rotatedPool = [
-      ...fallbackGalleryPool.slice(shift),
-      ...fallbackGalleryPool.slice(0, shift),
-    ];
-
-    const merged = [...uniqueBase];
-    for (const img of rotatedPool) {
-      if (merged.length >= 7) break;
-      if (!merged.includes(img)) {
-        merged.push(img);
-      }
-    }
-
-    const mappedColorImg =
-      selectedColor &&
-      product.colorImages &&
-      typeof product.colorImages === "object" &&
-      String(product.colorImages[selectedColor] || "").trim();
+    const uniqueBase = Array.from(new Set(baseImages));
+    const mappedColorImg = getColorImageLookup(
+      product.colorImages,
+      selectedColor
+    );
 
     if (mappedColorImg) {
       return [
         mappedColorImg,
-        ...merged.filter((img) => img !== mappedColorImg),
-      ].slice(0, 7);
+        ...uniqueBase.filter((img) => img !== mappedColorImg),
+      ];
     }
 
-    return merged.slice(0, 7);
+    return uniqueBase;
   }, [product, selectedColor]);
 
   useEffect(() => {
@@ -440,14 +466,17 @@ const ProductDetail = ({ onAddToCart }) => {
   const activeVariant = productVariants[selectedVariantIdx] || null;
   const effectivePrice = Math.max(
     0,
-    basePrice + Number(activeVariant?.priceDelta || 0)
+    basePrice + parseStrictNumber(activeVariant?.priceDelta, 0)
   );
-  const mrpPrice = activeVariant?.mrp ? Number(activeVariant.mrp) : baseMrp;
+  const mrpPrice =
+    activeVariant?.mrp && parseStrictNumber(activeVariant.mrp, 0) > effectivePrice
+      ? parseStrictNumber(activeVariant.mrp, 0)
+      : baseMrp;
 
   const discountPercent =
-    mrpPrice && effectivePrice && mrpPrice > effectivePrice
+    mrpPrice > effectivePrice && mrpPrice > 0
       ? Math.round(((mrpPrice - effectivePrice) / mrpPrice) * 100)
-      : product?.discount || 0;
+      : parseStrictNumber(product?.discount, 0);
 
   const descriptionText = useMemo(
     () => getProductDescription(product),
@@ -461,25 +490,34 @@ const ProductDetail = ({ onAddToCart }) => {
         effectivePrice,
         mrpPrice,
         selectedColor,
-        activeVariant?.label
+        activeVariant?.label,
+        stockNum
       ),
-    [product, effectivePrice, mrpPrice, selectedColor, activeVariant]
+    [
+      product,
+      effectivePrice,
+      mrpPrice,
+      selectedColor,
+      activeVariant,
+      stockNum,
+    ]
   );
 
-  const relatedProducts = mockProducts
-    .filter(
-      (item) =>
-        item._id !== product._id && item.category === product.category
-    )
-    .slice(0, 4);
+  const relatedProducts = useMemo(() => {
+    if (!product) return [];
+    const currentId = String(product._id || product.id || "");
+    return catalog
+      .filter(
+        (item) =>
+          String(item._id || item.id || "") !== currentId &&
+          item.category === product.category
+      )
+      .slice(0, 4);
+  }, [catalog, product]);
 
-  const handleSelectColor = (colorName, idx) => {
+  const handleSelectColor = (colorName) => {
     setSelectedColor(colorName);
-    if (gallery.length > 0) {
-      setSelectedImage(idx % gallery.length);
-    } else {
-      setSelectedImage(0);
-    }
+    setSelectedImage(0);
   };
 
   const handlePrevImage = () => {
@@ -574,6 +612,16 @@ const ProductDetail = ({ onAddToCart }) => {
     navigate("/cart");
   };
 
+  if (loadingProduct && !product) {
+    return (
+      <div className="min-h-screen bg-gray-100 flex items-center justify-center p-6">
+        <p className="text-sm font-bold text-gray-600">
+          Product details load ho rahi hain...
+        </p>
+      </div>
+    );
+  }
+
   if (!product) {
     return (
       <div className="min-h-screen bg-gray-100 flex flex-col items-center justify-center p-6 text-center">
@@ -590,10 +638,19 @@ const ProductDetail = ({ onAddToCart }) => {
     );
   }
 
-  const activeImageSrc = gallery[selectedImage] || product.image;
+  const productTitle = product.title || product.name || "Product";
+  const activeImageSrc = gallery[selectedImage] || product.image || "";
   const lensPercent = Math.round(100 / ZOOM_SCALE);
   const translateX = panelSize.width / 2 - cursorPos.x * ZOOM_SCALE;
   const translateY = panelSize.height / 2 - cursorPos.y * ZOOM_SCALE;
+  const isOutOfStock =
+    stockNum === 0 || (activeVariant && !activeVariant.inStock);
+
+  const ratingVal = parseStrictNumber(product.rating, 0);
+  const reviewsCountVal = parseStrictNumber(
+    product.reviews ?? product.reviewCount ?? product.reviewsCount,
+    0
+  );
 
   return (
     <div className="bg-gray-100 min-h-screen py-6 sm:py-8">
@@ -625,7 +682,7 @@ const ProductDetail = ({ onAddToCart }) => {
             </Link>
             <span className="mx-1.5">/</span>
             <span className="text-gray-900 font-semibold truncate">
-              {product.title}
+              {productTitle}
             </span>
           </nav>
         </div>
@@ -634,26 +691,28 @@ const ProductDetail = ({ onAddToCart }) => {
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-7 relative">
           {/* Left: Image & Thumbnails */}
           <div className="lg:col-span-5 flex flex-col-reverse sm:flex-row gap-3.5 relative">
-            <div className="flex sm:flex-col gap-2.5 overflow-x-auto sm:overflow-y-auto sm:max-h-[430px] pr-1">
-              {gallery.map((imgUrl, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setSelectedImage(idx)}
-                  className={`w-16 h-16 sm:w-18 sm:h-18 rounded-lg border-2 overflow-hidden shrink-0 bg-gray-50 cursor-pointer transition ${
-                    selectedImage === idx
-                      ? "border-orange-500 ring-2 ring-orange-200"
-                      : "border-gray-200 hover:border-gray-400"
-                  }`}
-                >
-                  <img
-                    src={imgUrl}
-                    alt={`${product.title} view ${idx + 1}`}
-                    className="w-full h-full object-cover"
-                  />
-                </button>
-              ))}
-            </div>
+            {gallery.length > 1 && (
+              <div className="flex sm:flex-col gap-2.5 overflow-x-auto sm:overflow-y-auto sm:max-h-[430px] pr-1">
+                {gallery.map((imgUrl, idx) => (
+                  <button
+                    key={`${imgUrl}_${idx}`}
+                    type="button"
+                    onClick={() => setSelectedImage(idx)}
+                    className={`w-16 h-16 sm:w-18 sm:h-18 rounded-lg border-2 overflow-hidden shrink-0 bg-gray-50 cursor-pointer transition ${
+                      selectedImage === idx
+                        ? "border-orange-500 ring-2 ring-orange-200"
+                        : "border-gray-200 hover:border-gray-400"
+                    }`}
+                  >
+                    <img
+                      src={imgUrl}
+                      alt={`${productTitle} view ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div
               ref={imgBoxRef}
@@ -663,7 +722,7 @@ const ProductDetail = ({ onAddToCart }) => {
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
               className={`flex-1 aspect-square rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-4 relative overflow-hidden select-none touch-pan-y ${
-                isZooming ? "cursor-none" : "cursor-default"
+                isZooming && activeImageSrc ? "cursor-none" : "cursor-default"
               }`}
             >
               {discountPercent > 0 && (
@@ -672,15 +731,21 @@ const ProductDetail = ({ onAddToCart }) => {
                 </span>
               )}
 
-              <img
-                src={activeImageSrc}
-                alt={product.title}
-                draggable={false}
-                className="w-full h-full object-contain pointer-events-none"
-              />
+              {activeImageSrc ? (
+                <img
+                  src={activeImageSrc}
+                  alt={productTitle}
+                  draggable={false}
+                  className="w-full h-full object-contain pointer-events-none"
+                />
+              ) : (
+                <span className="text-xs font-bold text-gray-400">
+                  No image available
+                </span>
+              )}
 
               {/* Subtle lens box on main image during desktop hover zoom */}
-              {isZooming && (
+              {isZooming && activeImageSrc && (
                 <div
                   style={{
                     width: `${lensPercent}%`,
@@ -718,10 +783,9 @@ const ProductDetail = ({ onAddToCart }) => {
             </div>
           </div>
 
-          {/* Right 7 Columns: Product Info + Purchase Card (Zoom Preview Opens Right Here on Hover) */}
+          {/* Right 7 Columns: Product Info + Purchase Card */}
           <div className="lg:col-span-7 grid grid-cols-1 lg:grid-cols-7 gap-7 relative">
-            {/* Borderless Zoom Preview Inside Product Detail Area */}
-            {isZooming && (
+            {isZooming && activeImageSrc && (
               <div
                 ref={zoomPanelRef}
                 aria-hidden="true"
@@ -746,7 +810,7 @@ const ProductDetail = ({ onAddToCart }) => {
               </div>
             )}
 
-            {/* Middle: Product Info & Amazon-Style 1-Line Horizontal Selectors */}
+            {/* Middle: Product Info & Selectors */}
             <div className="lg:col-span-4 min-w-0 space-y-4">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
@@ -754,21 +818,26 @@ const ProductDetail = ({ onAddToCart }) => {
                   {product.category || "Accessories"}
                 </span>
                 <h1 className="text-xl sm:text-2xl font-black text-gray-900 mt-1 leading-snug">
-                  {product.title}
+                  {productTitle}
                 </h1>
               </div>
 
               {/* Rating */}
-              <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
-                <span className="inline-flex items-center gap-1 bg-orange-500 text-white text-xs font-bold px-2 py-0.5 rounded">
-                  {product.rating || "4.5"}{" "}
-                  <Star className="w-3 h-3 fill-current" />
-                </span>
-                <span className="text-xs text-gray-500">
-                  {product.reviewCount || product.reviewsCount || 128} verified
-                  store ratings
-                </span>
-              </div>
+              {(ratingVal > 0 || reviewsCountVal > 0) && (
+                <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
+                  {ratingVal > 0 && (
+                    <span className="inline-flex items-center gap-1 bg-orange-500 text-white text-xs font-bold px-2 py-0.5 rounded">
+                      {ratingVal} <Star className="w-3 h-3 fill-current" />
+                    </span>
+                  )}
+                  {reviewsCountVal > 0 && (
+                    <span className="text-xs text-gray-500">
+                      {reviewsCountVal.toLocaleString("en-IN")} verified store
+                      ratings
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* Price */}
               <div className="space-y-1">
@@ -787,7 +856,7 @@ const ProductDetail = ({ onAddToCart }) => {
                 </p>
               </div>
 
-              {/* Amazon Mobile Style: Colour (1-line horizontal swipe, tall cards) */}
+              {/* Colour Selector */}
               {productColors.length > 0 && (
                 <div className="space-y-2 pt-1">
                   <p className="text-sm font-medium text-gray-900">
@@ -795,13 +864,13 @@ const ProductDetail = ({ onAddToCart }) => {
                   </p>
 
                   <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                    {productColors.map((colorName, idx) => {
+                    {productColors.map((colorName) => {
                       const isActive = selectedColor === colorName;
                       return (
                         <button
                           key={colorName}
                           type="button"
-                          onClick={() => handleSelectColor(colorName, idx)}
+                          onClick={() => handleSelectColor(colorName)}
                           className={`snap-start shrink-0 w-[112px] h-[132px] p-2.5 rounded-xl border-2 text-left flex flex-col justify-between transition cursor-pointer ${
                             isActive
                               ? "border-sky-700 bg-sky-50/40 text-gray-900"
@@ -826,11 +895,11 @@ const ProductDetail = ({ onAddToCart }) => {
                 </div>
               )}
 
-              {/* Amazon Mobile Style: RAM & Storage (ROM) (1-line horizontal swipe, tall cards) */}
+              {/* RAM & Storage / Variant Selector */}
               {productVariants.length > 0 && (
                 <div className="space-y-2 pt-1">
                   <p className="text-sm font-medium text-gray-900">
-                    RAM &amp; Storage (ROM):{" "}
+                    Variant / Storage:{" "}
                     <span className="font-bold">
                       {activeVariant?.label || ""}
                     </span>
@@ -841,11 +910,11 @@ const ProductDetail = ({ onAddToCart }) => {
                       const isSelected = selectedVariantIdx === idx;
                       const vPrice = Math.max(
                         0,
-                        basePrice + Number(variant.priceDelta || 0)
+                        basePrice + parseStrictNumber(variant.priceDelta, 0)
                       );
                       const vMrp =
-                        variant.mrp && Number(variant.mrp) > vPrice
-                          ? Number(variant.mrp)
+                        variant.mrp && parseStrictNumber(variant.mrp, 0) > vPrice
+                          ? parseStrictNumber(variant.mrp, 0)
                           : 0;
                       return (
                         <button
@@ -899,12 +968,10 @@ const ProductDetail = ({ onAddToCart }) => {
 
                 <div
                   className={`text-xs font-bold ${
-                    activeVariant && !activeVariant.inStock
-                      ? "text-red-600"
-                      : "text-emerald-700"
+                    isOutOfStock ? "text-red-600" : "text-emerald-700"
                   }`}
                 >
-                  {activeVariant && !activeVariant.inStock
+                  {isOutOfStock
                     ? "Currently Out of Stock"
                     : "In Stock — Ready for Dispatch & Pickup"}
                 </div>
@@ -939,8 +1006,9 @@ const ProductDetail = ({ onAddToCart }) => {
                 <div className="space-y-2.5 pt-1">
                   <button
                     type="button"
+                    disabled={isOutOfStock}
                     onClick={handleAdd}
-                    className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
+                    className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
                   >
                     <ShoppingCart className="w-4 h-4" />
                     Add to Cart
@@ -948,8 +1016,9 @@ const ProductDetail = ({ onAddToCart }) => {
 
                   <button
                     type="button"
+                    disabled={isOutOfStock}
                     onClick={handleBuyNow}
-                    className="w-full bg-[#131921] hover:bg-[#232F3E] text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer"
+                    className="w-full bg-[#131921] hover:bg-[#232F3E] disabled:opacity-50 text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer"
                   >
                     <Zap className="w-4 h-4 text-orange-400" />
                     Buy Now
@@ -1040,9 +1109,9 @@ const ProductDetail = ({ onAddToCart }) => {
               <span className="text-orange-600">{product.category}</span>
             </h2>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5">
-              {relatedProducts.map((item) => (
+              {relatedProducts.map((item, idx) => (
                 <ProductCard
-                  key={item._id}
+                  key={item._id || item.id || idx}
                   product={item}
                   onAddToCart={onAddToCart}
                 />
