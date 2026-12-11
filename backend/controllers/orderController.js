@@ -7,12 +7,19 @@ const toNonNegNumber = (val, fallback = 0) => {
   return Number.isFinite(num) && num >= 0 ? num : fallback;
 };
 
+const toSignedNumber = (val, fallback = 0) => {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+};
+
 const toNonNegInt = (val, fallback = 0) => {
   const num = Number(val);
   return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
 };
 
 const normalizePhone = (phone = "") => String(phone || "").replace(/\D/g, "");
+
+const FREE_DELIVERY_THRESHOLD = 999;
 
 const ALLOWED_ORDER_STATUSES = [
   "Pending",
@@ -120,13 +127,39 @@ const findMatchingVariantIndex = (variants = [], rawVariantLabel = "") => {
   );
   if (exactIdx !== -1) return exactIdx;
 
-  // Fallback if label has extra suffix like "12GB/256GB • Orange"
   return variants.findIndex((v) => {
     const label = String(v?.label || v?.name || "")
       .trim()
       .toLowerCase();
     return label && target.includes(label);
   });
+};
+
+const computeServerDeliveryFee = (fulfillmentMode, pincode = "", subtotal = 0) => {
+  if (fulfillmentMode !== "delivery") return 0;
+  if (subtotal >= FREE_DELIVERY_THRESHOLD) return 0;
+
+  const pin = String(pincode || "").replace(/\D/g, "").slice(0, 6);
+  if (!/^[1-9]\d{5}$/.test(pin)) return 49;
+  if (pin.startsWith("380")) return 49;
+  if (pin.startsWith("387")) return 59;
+  if (/^(36|37|38|39)/.test(pin)) return 69;
+  if (["110", "400", "560", "500", "600", "700"].some((p) => pin.startsWith(p))) {
+    return 79;
+  }
+  return 99;
+};
+
+const computeServerCouponDiscount = (rawCode = "", subtotal = 0) => {
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) return { couponCode: "", couponDiscount: 0 };
+  if (code === "ZD100" && subtotal >= 499) {
+    return { couponCode: "ZD100", couponDiscount: 100 };
+  }
+  if (code === "GOMTIPUR50" && subtotal >= 299) {
+    return { couponCode: "GOMTIPUR50", couponDiscount: 50 };
+  }
+  return { couponCode: "", couponDiscount: 0 };
 };
 
 const deductStockForItems = async (normalizedItems) => {
@@ -168,7 +201,6 @@ const deductStockForItems = async (normalizedItems) => {
       };
     }
 
-    // Track per-variant requested quantity before mutating
     const perVariantRequested = new Map();
     let nonVariantRequested = 0;
 
@@ -340,17 +372,12 @@ export const createOrder = async (req, res) => {
       });
     }
 
-    const normalizedItems = rawItems.map((item, idx) => {
-      const qty = Math.max(
-        1,
-        toNonNegInt(item.qty ?? item.quantity, 1)
-      );
-      const price = toNonNegNumber(item.price ?? item.sellingPrice, 0);
-      const mrp = Math.max(
-        price,
-        toNonNegNumber(item.mrp ?? item.originalPrice, price)
-      );
-      const lineTotal = price * qty;
+    const normalizedItems = [];
+
+    for (let idx = 0; idx < rawItems.length; idx += 1) {
+      const item = rawItems[idx] || {};
+      const qty = Math.max(1, toNonNegInt(item.qty ?? item.quantity, 1));
+      const rawPid = String(item.productId || item._id || item.id || "").trim();
       const variant = String(
         item.variant || item.storage || item.ram || item.selectedVariant || ""
       ).trim();
@@ -358,21 +385,68 @@ export const createOrder = async (req, res) => {
         item.color || item.colour || item.selectedColor || ""
       ).trim();
 
-      return {
-        productId: String(
-          item.productId || item._id || item.id || `item_${idx + 1}`
-        ),
-        title: String(item.title || item.name || "Store Item").trim(),
-        brand: String(item.brand || "ZD Mobile").trim(),
+      const dbProd = await findProductDocById(rawPid);
+      if (rawPid && mongoose.Types.ObjectId.isValid(rawPid) && !dbProd) {
+        return res.status(404).json({
+          ok: false,
+          message: "Cart mein ek ya zyada products catalog mein nahi mile.",
+        });
+      }
+
+      let price = toNonNegNumber(item.price ?? item.sellingPrice, 0);
+      let mrp = Math.max(price, toNonNegNumber(item.mrp ?? item.originalPrice, price));
+      let title = String(item.title || item.name || "Store Item").trim();
+      let brand = String(item.brand || "ZD Mobile").trim();
+      let image = String(item.image || "");
+
+      if (dbProd) {
+        const basePrice = toNonNegNumber(
+          dbProd.price ?? dbProd.sellingPrice,
+          price
+        );
+        const baseMrp = Math.max(
+          basePrice,
+          toNonNegNumber(dbProd.mrp ?? dbProd.originalPrice, basePrice)
+        );
+        const vIdx = findMatchingVariantIndex(dbProd.variants, variant);
+        const matchedVariant = vIdx !== -1 ? dbProd.variants[vIdx] : null;
+        const delta = matchedVariant
+          ? toSignedNumber(matchedVariant.priceDelta, 0)
+          : 0;
+
+        price = Math.max(0, basePrice + delta);
+        mrp =
+          matchedVariant &&
+          toNonNegNumber(matchedVariant.mrp, 0) > price
+            ? toNonNegNumber(matchedVariant.mrp, price)
+            : Math.max(price, baseMrp + Math.max(0, delta));
+
+        title = String(dbProd.title || dbProd.name || title).trim();
+        brand = String(dbProd.brand || brand).trim();
+        image =
+          image ||
+          String(
+            dbProd.image ||
+              (Array.isArray(dbProd.images) ? dbProd.images[0] : "") ||
+              ""
+          ).trim();
+      }
+
+      const lineTotal = price * qty;
+
+      normalizedItems.push({
+        productId: rawPid || `item_${idx + 1}`,
+        title,
+        brand,
         variant,
         color,
-        image: String(item.image || ""),
+        image,
         qty,
         price,
         mrp,
         lineTotal,
-      };
-    });
+      });
+    }
 
     const stockCheck = await deductStockForItems(normalizedItems);
     if (!stockCheck.ok) {
@@ -386,27 +460,31 @@ export const createOrder = async (req, res) => {
       (sum, it) => sum + it.qty,
       0
     );
-    const computedSubtotal = normalizedItems.reduce(
-      (sum, it) => sum + it.lineTotal,
-      0
-    );
-    const computedMrpTotal = normalizedItems.reduce(
+    const subtotal = normalizedItems.reduce((sum, it) => sum + it.lineTotal, 0);
+    const mrpTotal = normalizedItems.reduce(
       (sum, it) => sum + it.mrp * it.qty,
       0
     );
 
-    const subtotal = computedSubtotal;
-    const mrpTotal = computedMrpTotal;
-    const itemDiscount = Math.max(0, mrpTotal - subtotal);
-    const couponDiscount = toNonNegNumber(body.couponDiscount, 0);
-    const deliveryFee = toNonNegNumber(body.deliveryFee, 0);
-    const totalAmount = Math.max(0, subtotal - couponDiscount + deliveryFee);
-    const totalSavings = itemDiscount + couponDiscount;
-
+    const fulfillmentMode =
+      body.fulfillmentMode === "delivery" ? "delivery" : "pickup";
     const cleanPincode =
       String(body.pincode ?? req.user?.pincode ?? "380021")
         .replace(/\D/g, "")
         .slice(0, 6) || "380021";
+
+    const itemDiscount = Math.max(0, mrpTotal - subtotal);
+    const { couponCode, couponDiscount } = computeServerCouponDiscount(
+      body.couponCode,
+      subtotal
+    );
+    const deliveryFee = computeServerDeliveryFee(
+      fulfillmentMode,
+      cleanPincode,
+      subtotal
+    );
+    const totalAmount = Math.max(0, subtotal - couponDiscount + deliveryFee);
+    const totalSavings = itemDiscount + couponDiscount;
 
     const providedOrderNum = String(body.id || body.orderNumber || "").trim();
     let orderNumber =
@@ -428,8 +506,7 @@ export const createOrder = async (req, res) => {
       customerName: cleanName,
       customerPhone: cleanPhone,
       customerEmail: cleanEmail,
-      fulfillmentMode:
-        body.fulfillmentMode === "delivery" ? "delivery" : "pickup",
+      fulfillmentMode,
       pickupBranch: String(body.pickupBranch || "").trim(),
       pickupBranchLabel: String(body.pickupBranchLabel || "").trim(),
       pickupSlot: String(body.pickupSlot || "").trim(),
@@ -448,7 +525,7 @@ export const createOrder = async (req, res) => {
       mrpTotal,
       itemDiscount,
       subtotal,
-      couponCode: String(body.couponCode || "").trim(),
+      couponCode,
       couponDiscount,
       totalSavings,
       deliveryFee,
@@ -558,10 +635,8 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
-    const role = String(
-      req.user?.role || req.session?.role || ""
-    ).toLowerCase();
-    const isAdmin = role === "admin" || Boolean(req.user?.isAdmin);
+    const role = String(req.user?.role || "").toLowerCase();
+    const isAdmin = role === "admin";
 
     const orderPhoneDigits = normalizePhone(order.customerPhone);
     const userPhoneDigits = normalizePhone(req.user?.phone);
@@ -582,11 +657,19 @@ export const updateOrderStatus = async (req, res) => {
 
     const prevStatus = String(order.status || "");
     const wasAlreadyCancelled = prevStatus.toLowerCase() === "cancelled";
+    const wasAlreadyDelivered = prevStatus.toLowerCase() === "delivered";
 
     if (wasAlreadyCancelled && String(status).toLowerCase() !== "cancelled") {
       return res.status(400).json({
         ok: false,
         message: "Cancelled order ka status dubara change nahi ho sakta",
+      });
+    }
+
+    if (wasAlreadyDelivered && String(status).toLowerCase() !== "delivered") {
+      return res.status(400).json({
+        ok: false,
+        message: "Delivered order ka status change nahi ho sakta",
       });
     }
 
@@ -597,9 +680,7 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
-    const cleanTracking = String(
-      trackingNumber ?? trackingNo ?? ""
-    ).trim();
+    const cleanTracking = String(trackingNumber ?? trackingNo ?? "").trim();
     const cleanCourier = String(
       courierPartner ?? courierName ?? courier ?? ""
     ).trim();

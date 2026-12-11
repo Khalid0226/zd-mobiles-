@@ -2,19 +2,30 @@ import User from "../models/User.js";
 
 export const protect = async (req, res, next) => {
   try {
-    if (!req.session?.userId) {
+    const sessionUserId = req.session?.userId;
+    if (!sessionUserId) {
       return res
         .status(401)
         .json({ ok: false, message: "Not authorized, please login first" });
     }
 
-    const user = await User.findById(req.session.userId).select("-password");
+    const user = await User.findById(sessionUserId).select("-password");
     if (!user) {
+      if (req.session) {
+        req.session.userId = null;
+        req.session.role = null;
+      }
       return res.status(401).json({ ok: false, message: "User not found" });
     }
 
+    if (user.isActive === false || user.isBlocked === true) {
+      return res
+        .status(403)
+        .json({ ok: false, message: "Account is disabled or blocked" });
+    }
+
     req.user = user;
-    next();
+    return next();
   } catch (error) {
     return res
       .status(401)
@@ -23,11 +34,18 @@ export const protect = async (req, res, next) => {
 };
 
 export const adminOnly = (req, res, next) => {
-  const role = String(req.user?.role || req.session?.role || "").toLowerCase();
+  if (!req.user) {
+    return res
+      .status(401)
+      .json({ ok: false, message: "Not authorized, please login first" });
+  }
+
+  const role = String(req.user.role || "").toLowerCase();
   if (role !== "admin") {
     return res
       .status(403)
       .json({ ok: false, message: "Admin access required" });
   }
-  next();
+
+  return next();
 };

@@ -1,10 +1,24 @@
 import mongoose from "mongoose";
 
+const isSafeMediaValue = (val = "") => {
+  const clean = String(val || "").trim();
+  if (!clean) return true;
+  if (/^javascript:/i.test(clean) || /^data:text\/html/i.test(clean)) {
+    return false;
+  }
+  return (
+    /^https?:\/\//i.test(clean) ||
+    /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(clean) ||
+    clean.startsWith("/")
+  );
+};
+
 const orderItemSchema = new mongoose.Schema(
   {
     productId: {
       type: String,
       required: true,
+      trim: true,
     },
     title: {
       type: String,
@@ -29,6 +43,10 @@ const orderItemSchema = new mongoose.Schema(
     image: {
       type: String,
       default: "",
+      validate: {
+        validator: isSafeMediaValue,
+        message: "Unsafe image URL is not allowed",
+      },
     },
     qty: {
       type: Number,
@@ -68,6 +86,7 @@ const orderSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
+      index: true,
     },
     customerName: {
       type: String,
@@ -78,6 +97,7 @@ const orderSchema = new mongoose.Schema(
       type: String,
       required: [true, "Customer phone is required"],
       trim: true,
+      index: true,
     },
     customerEmail: {
       type: String,
@@ -209,6 +229,7 @@ const orderSchema = new mongoose.Schema(
         "Cancelled",
       ],
       default: "Confirmed",
+      index: true,
     },
     trackingNumber: {
       type: String,
@@ -233,5 +254,7 @@ const orderSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+orderSchema.index({ createdAt: -1 });
 
 export default mongoose.model("Order", orderSchema);

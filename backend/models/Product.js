@@ -1,5 +1,18 @@
 import mongoose from "mongoose";
 
+const isSafeMediaValue = (val = "") => {
+  const clean = String(val || "").trim();
+  if (!clean) return false;
+  if (/^javascript:/i.test(clean) || /^data:text\/html/i.test(clean)) {
+    return false;
+  }
+  return (
+    /^https?:\/\//i.test(clean) ||
+    /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(clean) ||
+    clean.startsWith("/")
+  );
+};
+
 const variantSchema = new mongoose.Schema(
   {
     label: { type: String, required: true, trim: true },
@@ -12,14 +25,30 @@ const variantSchema = new mongoose.Schema(
 
 const productSchema = new mongoose.Schema(
   {
-    title: { type: String, required: true, trim: true },
-    brand: { type: String, default: "ZD Store", trim: true },
-    category: { type: String, default: "Smartphones", trim: true },
+    title: { type: String, required: true, trim: true, index: true },
+    brand: { type: String, default: "ZD Store", trim: true, index: true },
+    category: { type: String, default: "Smartphones", trim: true, index: true },
     price: { type: Number, required: true, min: 0 },
     mrp: { type: Number, default: 0, min: 0 },
     stock: { type: Number, default: 10, min: 0 },
-    image: { type: String, required: true, trim: true },
-    images: { type: [String], default: [] },
+    image: {
+      type: String,
+      required: true,
+      trim: true,
+      validate: {
+        validator: isSafeMediaValue,
+        message: "Unsafe primary image URL is not allowed",
+      },
+    },
+    images: {
+      type: [String],
+      default: [],
+      validate: {
+        validator: (arr) =>
+          Array.isArray(arr) && arr.every((u) => isSafeMediaValue(u)),
+        message: "One or more gallery image URLs are unsafe",
+      },
+    },
     badge: { type: String, default: "HOT DEAL", trim: true },
     color: { type: String, default: "Standard", trim: true },
     colors: { type: [String], default: [] },
@@ -47,10 +76,12 @@ const productSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: {},
     },
-    rating: { type: Number, default: 4.5 },
-    reviews: { type: Number, default: 12 },
+    rating: { type: Number, default: 4.5, min: 0, max: 5 },
+    reviews: { type: Number, default: 12, min: 0 },
   },
   { timestamps: true }
 );
+
+productSchema.index({ category: 1, createdAt: -1 });
 
 export default mongoose.model("Product", productSchema);

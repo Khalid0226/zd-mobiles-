@@ -9,33 +9,64 @@ const toNonNegInt = (val, fallback = 0) => {
   return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
 };
 
+const escapeRegex = (str = "") =>
+  String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const isSafeMediaUrl = (rawUrl = "") => {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return false;
+  if (/^javascript:/i.test(clean) || /^data:text\/html/i.test(clean)) {
+    return false;
+  }
+  return (
+    /^https?:\/\//i.test(clean) ||
+    /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(clean) ||
+    clean.startsWith("/")
+  );
+};
+
 const normalizeColorImagesObject = (rawMap) => {
   if (!rawMap) return {};
-  if (rawMap instanceof Map) {
-    return Object.fromEntries(rawMap.entries());
-  }
-  if (typeof rawMap === "object") {
-    return Object.fromEntries(
-      Object.entries(rawMap)
-        .filter(([k, v]) => String(k || "").trim() && String(v || "").trim())
-        .map(([k, v]) => [String(k).trim(), String(v).trim()])
-    );
-  }
-  return {};
+  const entries =
+    rawMap instanceof Map
+      ? Array.from(rawMap.entries())
+      : typeof rawMap === "object"
+      ? Object.entries(rawMap)
+      : [];
+
+  return Object.fromEntries(
+    entries
+      .filter(
+        ([k, v]) =>
+          String(k || "").trim() &&
+          String(v || "").trim() &&
+          isSafeMediaUrl(v)
+      )
+      .map(([k, v]) => [String(k).trim(), String(v).trim()])
+  );
 };
 
 const buildProductPayload = (body = {}) => {
   const cleanTitle = String(body.title ?? "").trim();
   const imagesList = Array.isArray(body.images)
-    ? body.images.map((img) => String(img || "").trim()).filter(Boolean)
+    ? Array.from(
+        new Set(
+          body.images
+            .map((img) => String(img || "").trim())
+            .filter((img) => isSafeMediaUrl(img))
+        )
+      )
     : [];
-  const primaryImage = String(body.image ?? imagesList[0] ?? "").trim();
+  const rawPrimary = String(body.image ?? "").trim();
+  const primaryImage = isSafeMediaUrl(rawPrimary)
+    ? rawPrimary
+    : imagesList[0] || "";
   const gallery =
     imagesList.length > 0 ? imagesList : primaryImage ? [primaryImage] : [];
 
   const priceNum = Math.max(0, Number(body.price) || 0);
   const mrpNum = Math.max(priceNum, Number(body.mrp) || priceNum);
-  const stockNum = toNonNegInt(body.stock, 0);
+  const rawStockNum = toNonNegInt(body.stock, 0);
 
   const colorsList = Array.isArray(body.colors)
     ? Array.from(
@@ -44,6 +75,9 @@ const buildProductPayload = (body = {}) => {
     : [];
   const primaryColor =
     String(body.color ?? "").trim() || colorsList[0] || "Standard";
+
+  let hasVariantStock = false;
+  let variantStockSum = 0;
 
   const variantsList = Array.isArray(body.variants)
     ? body.variants
@@ -55,20 +89,30 @@ const buildProductPayload = (body = {}) => {
             return {
               label,
               priceDelta: 0,
-              stock: stockNum,
-              inStock: stockNum > 0,
+              stock: rawStockNum,
+              inStock: rawStockNum > 0,
             };
           }
           const label = String(v?.label || v?.name || "").trim();
           if (!label) return null;
-          const vStock =
+
+          const hasExplicitVStock =
             v?.stock !== undefined &&
             v?.stock !== null &&
-            String(v.stock).trim() !== ""
-              ? toNonNegInt(v.stock, stockNum)
-              : v?.inStock === false
-              ? 0
-              : stockNum;
+            String(v.stock).trim() !== "" &&
+            Number.isFinite(Number(v.stock));
+
+          const vStock = hasExplicitVStock
+            ? toNonNegInt(v.stock, rawStockNum)
+            : v?.inStock === false
+            ? 0
+            : rawStockNum;
+
+          if (hasExplicitVStock) {
+            hasVariantStock = true;
+            variantStockSum += vStock;
+          }
+
           return {
             label,
             priceDelta: Number(v?.priceDelta) || 0,
@@ -78,6 +122,8 @@ const buildProductPayload = (body = {}) => {
         })
         .filter(Boolean)
     : [];
+
+  const finalStockNum = hasVariantStock ? variantStockSum : rawStockNum;
 
   const highlightsList = Array.isArray(body.highlights)
     ? body.highlights.map((h) => String(h || "").trim()).filter(Boolean)
@@ -89,7 +135,7 @@ const buildProductPayload = (body = {}) => {
     category: String(body.category ?? "").trim() || "Smartphones",
     price: priceNum,
     mrp: mrpNum,
-    stock: stockNum,
+    stock: finalStockNum,
     image: primaryImage || gallery[0] || "",
     images: gallery,
     badge: String(body.badge ?? "").trim() || "HOT DEAL",
@@ -125,7 +171,8 @@ export const getProducts = async (req, res) => {
     }
 
     if (search && String(search).trim()) {
-      const safeRegex = new RegExp(String(search).trim(), "i");
+      const safeTerm = escapeRegex(String(search).trim().slice(0, 100));
+      const safeRegex = new RegExp(safeTerm, "i");
       filter.$or = [{ title: safeRegex }, { brand: safeRegex }];
     }
 

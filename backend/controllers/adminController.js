@@ -1,8 +1,8 @@
 import User from "../models/User.js";
 import Order from "../models/Order.js";
 
-const normalizePhone = (val = "") => String(val).replace(/\D/g, "").trim();
-const normalizeEmail = (val = "") => String(val).trim().toLowerCase();
+const normalizePhone = (val = "") => String(val || "").replace(/\D/g, "").trim();
+const normalizeEmail = (val = "") => String(val || "").trim().toLowerCase();
 
 const emptyStats = () => ({
   ordersCount: 0,
@@ -46,15 +46,20 @@ export const getCustomers = async (req, res) => {
     }
 
     for (const ord of orders) {
-      const rawUserId = String(ord.userId || ord.user || ord.customerId || "");
-      const emailKey = normalizeEmail(ord.customerEmail || ord.email);
-      const phoneKey = normalizePhone(ord.customerPhone || ord.phone);
+      const rawUserId = String(
+        ord.user?._id || ord.user || ord.userId || ord.customerId || ""
+      ).trim();
 
-      const matchedCustId =
-        (rawUserId && idToCustomerId.get(rawUserId)) ||
-        (emailKey && emailToCustomerId.get(emailKey)) ||
-        (phoneKey && phoneToCustomerId.get(phoneKey)) ||
-        "";
+      let matchedCustId = rawUserId ? idToCustomerId.get(rawUserId) || "" : "";
+
+      if (!matchedCustId) {
+        const emailKey = normalizeEmail(ord.customerEmail || ord.email);
+        const phoneKey = normalizePhone(ord.customerPhone || ord.phone);
+        matchedCustId =
+          (emailKey && emailToCustomerId.get(emailKey)) ||
+          (phoneKey && phoneToCustomerId.get(phoneKey)) ||
+          "";
+      }
 
       if (!matchedCustId) continue;
 
@@ -64,11 +69,11 @@ export const getCustomers = async (req, res) => {
       const status = String(ord.status || "").toLowerCase();
       const itemsQty = Array.isArray(ord.items)
         ? ord.items.reduce(
-            (sum, it) => sum + Math.max(1, Number(it.qty ?? it.quantity) || 1),
+            (sum, it) => sum + Math.max(1, Number(it?.qty ?? it?.quantity) || 1),
             0
           )
         : 0;
-      const amount = Number(ord.totalAmount ?? ord.total ?? 0) || 0;
+      const amount = Math.max(0, Number(ord.totalAmount ?? ord.total ?? 0) || 0);
 
       entry.ordersCount += 1;
       if (status !== "cancelled") {

@@ -6,8 +6,7 @@ const DEFAULT_PINCODE = "380021";
 
 const normalizePincode = (rawPin, fallback = DEFAULT_PINCODE) => {
   if (rawPin === undefined || rawPin === null) return fallback;
-  const digits = String(rawPin).replace(/\D/g, "").slice(0, 6);
-  return digits;
+  return String(rawPin).replace(/\D/g, "").slice(0, 6);
 };
 
 const sanitizeUser = (user) => ({
@@ -21,6 +20,17 @@ const sanitizeUser = (user) => ({
   createdAt: user.createdAt,
 });
 
+const regenerateSession = (req) =>
+  new Promise((resolve, reject) => {
+    if (!req.session || typeof req.session.regenerate !== "function") {
+      return resolve();
+    }
+    req.session.regenerate((err) => {
+      if (err) return reject(err);
+      return resolve();
+    });
+  });
+
 // POST /api/auth/register
 export const registerUser = async (req, res) => {
   try {
@@ -29,13 +39,13 @@ export const registerUser = async (req, res) => {
 
     const cleanName = String(name ?? "").trim();
     const cleanPhone = String(phone ?? "").trim();
-    const cleanEmail = String(email ?? "").trim().toLowerCase();
+    const cleanEmail = String(email ?? "")
+      .trim()
+      .toLowerCase();
     const cleanAddress =
       String(address ?? cityArea ?? "").trim() || DEFAULT_ADDRESS;
     const cleanPincode =
-      pincode !== undefined
-        ? normalizePincode(pincode, "")
-        : DEFAULT_PINCODE;
+      pincode !== undefined ? normalizePincode(pincode, "") : DEFAULT_PINCODE;
     const cleanPassword = String(password ?? "");
 
     if (!cleanName || !cleanPhone || !cleanPassword) {
@@ -74,7 +84,7 @@ export const registerUser = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(cleanPassword, salt);
 
-    // Public signup always defaults/forces role: "customer"
+    // Public signup always forces role: "customer"
     const user = await User.create({
       name: cleanName,
       phone: cleanPhone,
@@ -85,6 +95,7 @@ export const registerUser = async (req, res) => {
       role: "customer",
     });
 
+    await regenerateSession(req);
     const safeUser = sanitizeUser(user);
     req.session.userId = String(user._id);
     req.session.role = safeUser.role;
@@ -96,6 +107,12 @@ export const registerUser = async (req, res) => {
       user: safeUser,
     });
   } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        ok: false,
+        message: "Is mobile number ya email se account pehle se मौजूद hai.",
+      });
+    }
     return res.status(500).json({
       ok: false,
       message: error.message || "Registration failed",
@@ -129,6 +146,13 @@ export const loginUser = async (req, res) => {
       });
     }
 
+    if (user.isActive === false || user.isBlocked === true) {
+      return res.status(403).json({
+        ok: false,
+        message: "Account disabled ya blocked hai.",
+      });
+    }
+
     const isMatch = await bcrypt.compare(cleanPassword, user.password);
     if (!isMatch) {
       return res.status(401).json({
@@ -137,6 +161,7 @@ export const loginUser = async (req, res) => {
       });
     }
 
+    await regenerateSession(req);
     const safeUser = sanitizeUser(user);
     req.session.userId = String(user._id);
     req.session.role = safeUser.role;
@@ -166,7 +191,7 @@ export const getMe = async (req, res) => {
     }
 
     const user = await User.findById(req.session.userId).select("-password");
-    if (!user) {
+    if (!user || user.isActive === false || user.isBlocked === true) {
       req.session.userId = null;
       req.session.role = null;
       req.session.user = null;
@@ -256,6 +281,12 @@ export const updateProfile = async (req, res) => {
       user: safeUser,
     });
   } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        ok: false,
+        message: "Yeh mobile number ya email kisi aur account mein registered hai.",
+      });
+    }
     return res.status(500).json({
       ok: false,
       message: error.message || "Profile update failed",
@@ -265,11 +296,12 @@ export const updateProfile = async (req, res) => {
 
 // POST /api/auth/logout
 export const logoutUser = (req, res) => {
+  const isProd = process.env.NODE_ENV === "production";
   const cookieOptions = {
     path: "/",
     httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    sameSite: isProd ? "none" : "lax",
+    secure: isProd,
   };
 
   if (!req.session) {

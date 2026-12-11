@@ -18,6 +18,7 @@ const userSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
       default: "",
+      index: true,
     },
     address: {
       type: String,
@@ -39,6 +40,15 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: ["customer", "admin"],
       default: "customer",
+      index: true,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    isBlocked: {
+      type: Boolean,
+      default: false,
     },
   },
   { timestamps: true }
