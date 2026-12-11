@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useCallback } from "react";
+import React, { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   IndianRupee,
@@ -40,6 +40,8 @@ const toSafeNumber = (val, fallback = 0) => {
   const num = Number(val);
   return Number.isFinite(num) ? num : fallback;
 };
+
+const toSafeStock = (val) => Math.max(0, Math.floor(toSafeNumber(val, 0)));
 
 const getOrderAmount = (ord) => {
   const rawDirect = ord?.totalAmount ?? ord?.total ?? ord?.amount;
@@ -149,6 +151,20 @@ const Dashboard = () => {
   const [errorMsg, setErrorMsg] = useState("");
   const [activeIdx, setActiveIdx] = useState(null);
 
+  const latestSnapshotRef = useRef({
+    products: initialCache.products,
+    orders: initialCache.orders,
+    customersCount: initialCache.customersCount,
+  });
+
+  useEffect(() => {
+    latestSnapshotRef.current = {
+      products,
+      orders,
+      customersCount: apiCustomersCount,
+    };
+  }, [products, orders, apiCustomersCount]);
+
   const fetchDashboardData = useCallback(async ({ showSpinner = false } = {}) => {
     if (showSpinner) setLoading(true);
     setErrorMsg("");
@@ -160,7 +176,7 @@ const Dashboard = () => {
         api.get("/admin/customers"),
       ]);
 
-      let nextProducts = products;
+      let nextProducts = latestSnapshotRef.current.products;
       if (productsRes.status === "fulfilled") {
         nextProducts = extractList(productsRes.value?.data, [
           "products",
@@ -169,13 +185,13 @@ const Dashboard = () => {
         setProducts(nextProducts);
       }
 
-      let nextOrders = orders;
+      let nextOrders = latestSnapshotRef.current.orders;
       if (ordersRes.status === "fulfilled") {
         nextOrders = extractList(ordersRes.value?.data, ["orders", "data"]);
         setOrders(nextOrders);
       }
 
-      let nextCustomersCount = apiCustomersCount;
+      let nextCustomersCount = latestSnapshotRef.current.customersCount;
       if (customersRes.status === "fulfilled") {
         const custData = customersRes.value?.data;
         const custList = extractList(custData, [
@@ -202,24 +218,25 @@ const Dashboard = () => {
             "Dashboard ka live data load nahi ho paaya. Backend API check karein."
         );
       } else {
-        writeDashboardCache({
+        const snapshot = {
           products: nextProducts,
           orders: nextOrders,
           customersCount: nextCustomersCount,
-        });
+        };
+        latestSnapshotRef.current = snapshot;
+        writeDashboardCache(snapshot);
       }
     } finally {
       setLoading(false);
     }
-  }, [apiCustomersCount, orders, products]);
+  }, []);
 
   useEffect(() => {
     fetchDashboardData({
       showSpinner:
         initialCache.products.length === 0 && initialCache.orders.length === 0,
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fetchDashboardData, initialCache.products.length, initialCache.orders.length]);
 
   const totalRevenue = useMemo(
     () =>
@@ -231,8 +248,17 @@ const Dashboard = () => {
     [orders]
   );
 
+  const outOfStockProducts = useMemo(
+    () => products.filter((p) => toSafeStock(p.stock) === 0),
+    [products]
+  );
+
   const lowStockProducts = useMemo(
-    () => products.filter((p) => toSafeNumber(p.stock, 0) <= 3),
+    () =>
+      products.filter((p) => {
+        const s = toSafeStock(p.stock);
+        return s > 0 && s <= 3;
+      }),
     [products]
   );
 
@@ -460,24 +486,27 @@ const Dashboard = () => {
           </p>
         </div>
 
-        <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 shadow-sm">
+        <Link
+          to="/admin/products"
+          className="bg-white rounded-xl border border-gray-200 hover:border-amber-300 p-4 sm:p-5 shadow-sm transition block"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-gray-500">
-              Low Stock (&le;3)
+              Stock Alerts
             </span>
             <span className="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
               <AlertTriangle className="w-4 h-4" />
             </span>
           </div>
           <p className="text-2xl font-black text-amber-600 mt-2 tabular-nums">
-            {lowStockProducts.length}
+            {lowStockProducts.length + outOfStockProducts.length}
           </p>
           <p className="text-xs text-gray-500 mt-1">
-            {lowStockProducts.length > 0
-              ? "Restock needed soon"
+            {outOfStockProducts.length > 0 || lowStockProducts.length > 0
+              ? `${outOfStockProducts.length} out of stock • ${lowStockProducts.length} low (1–3)`
               : "All items well stocked"}
           </p>
-        </div>
+        </Link>
       </div>
 
       {/* Graph + Category Breakdown */}

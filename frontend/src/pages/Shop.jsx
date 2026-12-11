@@ -1,8 +1,14 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Search, SlidersHorizontal, X } from "lucide-react";
+import {
+  Search,
+  SlidersHorizontal,
+  X,
+  AlertCircle,
+  RefreshCw,
+} from "lucide-react";
 import api from "../api/axios";
-import { mockProducts, categoriesData } from "../data/mockProducts";
+import { categoriesData } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
 
 const SHOP_PRODUCTS_CACHE_KEY = "zd_shop_products_cache_v1";
@@ -12,7 +18,7 @@ const readCachedShopProducts = () => {
     const raw = sessionStorage.getItem(SHOP_PRODUCTS_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+    return Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -20,10 +26,22 @@ const readCachedShopProducts = () => {
 
 const writeCachedShopProducts = (list) => {
   try {
-    sessionStorage.setItem(SHOP_PRODUCTS_CACHE_KEY, JSON.stringify(list));
+    sessionStorage.setItem(
+      SHOP_PRODUCTS_CACHE_KEY,
+      JSON.stringify(Array.isArray(list) ? list : [])
+    );
   } catch {
     // Ignore storage quota errors
   }
+};
+
+const extractProductsList = (data) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.products)) return data.products;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.data?.products)) return data.data.products;
+  return [];
 };
 
 const brandOptions = [
@@ -79,39 +97,39 @@ const Shop = ({ onAddToCart }) => {
     searchParams.get("q") || searchParams.get("search") || "";
 
   const cachedProducts = useMemo(() => readCachedShopProducts(), []);
-  const [products, setProducts] = useState(cachedProducts || mockProducts);
+  const [products, setProducts] = useState(cachedProducts ?? []);
+  const [loading, setLoading] = useState(cachedProducts === null);
+  const [errorMsg, setErrorMsg] = useState("");
   const [selectedCategory, setSelectedCategory] = useState(getUrlCategory);
   const [selectedBrand, setSelectedBrand] = useState(getUrlBrand);
   const [searchQuery, setSearchQuery] = useState(getUrlSearch);
   const [sortBy, setSortBy] = useState("featured");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
 
-  useEffect(() => {
-    let active = true;
+  const loadLiveProducts = useCallback(async ({ showSpinner = false } = {}) => {
+    if (showSpinner) setLoading(true);
+    setErrorMsg("");
 
-    const loadLiveProducts = async () => {
-      try {
-        const { data } = await api.get("/products");
-        const list = Array.isArray(data?.products)
-          ? data.products
-          : Array.isArray(data)
-          ? data
-          : [];
+    try {
+      const { data } = await api.get("/products");
+      const list = extractProductsList(data);
 
-        if (!active || list.length === 0) return;
-        setProducts(list);
-        writeCachedShopProducts(list);
-      } catch {
-        // Keep cached or mockProducts fallback if request fails
-      }
-    };
-
-    loadLiveProducts();
-
-    return () => {
-      active = false;
-    };
+      setProducts(list);
+      writeCachedShopProducts(list);
+    } catch (err) {
+      setErrorMsg(
+        err?.response?.data?.message ||
+          err?.message ||
+          "Live products load nahi ho paaye. Backend API (/api/products) check karein."
+      );
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadLiveProducts({ showSpinner: cachedProducts === null });
+  }, [loadLiveProducts, cachedProducts]);
 
   useEffect(() => {
     setSelectedCategory(getUrlCategory());
@@ -127,7 +145,9 @@ const Shop = ({ onAddToCart }) => {
       "Fast Chargers & Cables",
       "Earbuds & Audio",
     ];
-    const fromData = categoriesData.map((c) => c.title).filter(Boolean);
+    const fromData = Array.isArray(categoriesData)
+      ? categoriesData.map((c) => c.title).filter(Boolean)
+      : [];
     const fromProducts = products.map((p) => p.category).filter(Boolean);
 
     const seenKeys = new Set();
@@ -299,7 +319,9 @@ const Shop = ({ onAddToCart }) => {
                 ZD Mobile <span className="text-orange-600">Store Catalog</span>
               </h1>
               <p className="text-xs sm:text-sm text-gray-500">
-                Showing {filteredProducts.length} products • Gomtipur, Ahmedabad
+                {loading
+                  ? "Loading live catalog..."
+                  : `Showing ${filteredProducts.length} products • Gomtipur, Ahmedabad`}
               </p>
             </div>
 
@@ -341,6 +363,23 @@ const Shop = ({ onAddToCart }) => {
           </div>
         </div>
 
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-bold px-4 py-3 rounded-xl mb-6 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadLiveProducts({ showSpinner: true })}
+              className="inline-flex items-center gap-1 text-xs font-extrabold underline shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* Main Grid: Sidebar + Products */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Desktop Sidebar */}
@@ -350,7 +389,16 @@ const Shop = ({ onAddToCart }) => {
 
           {/* Products Grid */}
           <div className="lg:col-span-9">
-            {filteredProducts.length > 0 ? (
+            {loading && products.length === 0 ? (
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="bg-white rounded-xl border border-gray-200 p-4 h-72 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : filteredProducts.length > 0 ? (
               <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
                 {filteredProducts.map((product, idx) => (
                   <ProductCard
@@ -363,18 +411,34 @@ const Shop = ({ onAddToCart }) => {
             ) : (
               <div className="bg-white rounded-xl border border-gray-200 p-10 text-center space-y-3">
                 <p className="text-base font-bold text-gray-800">
-                  Is filter ke hisab se koi product nahi mila
+                  {products.length === 0
+                    ? "Database mein abhi koi product add nahi hai"
+                    : "Is filter ke hisab se koi product nahi mila"}
                 </p>
                 <p className="text-xs sm:text-sm text-gray-500">
-                  Dusra keyword try karo ya filters reset karo.
+                  {products.length === 0
+                    ? "Admin panel se naya product add karein, ya Refresh/Network tab check karein."
+                    : "Dusra keyword try karo ya filters reset karo."}
                 </p>
-                <button
-                  type="button"
-                  onClick={handleResetFilters}
-                  className="bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-5 py-2.5 rounded-lg cursor-pointer"
-                >
-                  Show All Products
-                </button>
+                <div className="flex items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => loadLiveProducts({ showSpinner: true })}
+                    className="inline-flex items-center gap-1.5 bg-gray-900 hover:bg-gray-800 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-lg cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Refresh from DB
+                  </button>
+                  {products.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetFilters}
+                      className="bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-5 py-2.5 rounded-lg cursor-pointer"
+                    >
+                      Show All Products
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

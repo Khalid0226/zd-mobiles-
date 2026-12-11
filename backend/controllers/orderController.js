@@ -1,9 +1,15 @@
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
+import Product from "../models/Product.js";
 
 const toNonNegNumber = (val, fallback = 0) => {
   const num = Number(val);
   return Number.isFinite(num) && num >= 0 ? num : fallback;
+};
+
+const toNonNegInt = (val, fallback = 0) => {
+  const num = Number(val);
+  return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
 };
 
 const normalizePhone = (phone = "") => String(phone || "").replace(/\D/g, "");
@@ -29,7 +35,7 @@ const formatOrderResponse = (ord) => {
 
   const formattedItems = Array.isArray(obj.items)
     ? obj.items.map((it) => {
-        const qty = Math.max(1, Math.floor(toNonNegNumber(it?.qty, 1)));
+        const qty = Math.max(1, toNonNegInt(it?.qty, 1));
         const price = toNonNegNumber(it?.price, 0);
         const lineTotal =
           it?.lineTotal !== undefined
@@ -52,6 +58,256 @@ const formatOrderResponse = (ord) => {
     trackingNumber,
     courierPartner,
   };
+};
+
+const findProductDocById = async (rawId) => {
+  const cleanId = String(rawId || "").trim();
+  if (!cleanId || !mongoose.Types.ObjectId.isValid(cleanId)) {
+    return null;
+  }
+  return Product.findById(cleanId);
+};
+
+const hasExplicitVariantStock = (v) =>
+  v &&
+  v.stock !== undefined &&
+  v.stock !== null &&
+  String(v.stock).trim() !== "" &&
+  Number.isFinite(Number(v.stock));
+
+const syncVariantInStockFlags = (productDoc) => {
+  if (!Array.isArray(productDoc?.variants)) return;
+  productDoc.variants.forEach((v) => {
+    if (hasExplicitVariantStock(v)) {
+      v.stock = toNonNegInt(v.stock, 0);
+      v.inStock = v.stock > 0;
+    }
+  });
+};
+
+const recalculateProductTotalStockFromVariants = (productDoc, fallbackStock) => {
+  if (!Array.isArray(productDoc?.variants) || productDoc.variants.length === 0) {
+    return toNonNegInt(fallbackStock, 0);
+  }
+
+  let hasAnyVariantStock = false;
+  let sumVariantStock = 0;
+
+  for (const v of productDoc.variants) {
+    if (hasExplicitVariantStock(v)) {
+      hasAnyVariantStock = true;
+      const cleanVStock = toNonNegInt(v.stock, 0);
+      v.stock = cleanVStock;
+      v.inStock = cleanVStock > 0;
+      sumVariantStock += cleanVStock;
+    }
+  }
+
+  return hasAnyVariantStock ? sumVariantStock : toNonNegInt(fallbackStock, 0);
+};
+
+const findMatchingVariantIndex = (variants = [], rawVariantLabel = "") => {
+  const target = String(rawVariantLabel || "")
+    .trim()
+    .toLowerCase();
+  if (!target || !Array.isArray(variants)) return -1;
+
+  const exactIdx = variants.findIndex(
+    (v) =>
+      String(v?.label || v?.name || "")
+        .trim()
+        .toLowerCase() === target
+  );
+  if (exactIdx !== -1) return exactIdx;
+
+  // Fallback if label has extra suffix like "12GB/256GB • Orange"
+  return variants.findIndex((v) => {
+    const label = String(v?.label || v?.name || "")
+      .trim()
+      .toLowerCase();
+    return label && target.includes(label);
+  });
+};
+
+const deductStockForItems = async (normalizedItems) => {
+  const groupedByProduct = new Map();
+
+  for (const item of normalizedItems) {
+    const pid = String(item?.productId || "").trim();
+    if (!mongoose.Types.ObjectId.isValid(pid)) continue;
+
+    if (!groupedByProduct.has(pid)) {
+      groupedByProduct.set(pid, { totalQty: 0, entries: [] });
+    }
+    const bucket = groupedByProduct.get(pid);
+    bucket.totalQty += toNonNegInt(item.qty, 1);
+    bucket.entries.push({
+      ...item,
+      qty: toNonNegInt(item.qty, 1),
+    });
+  }
+
+  const loadedProducts = new Map();
+
+  for (const [pid, bucket] of groupedByProduct.entries()) {
+    const prod = await findProductDocById(pid);
+    if (!prod) continue;
+
+    const hasVariantsWithStock =
+      Array.isArray(prod.variants) &&
+      prod.variants.some((v) => hasExplicitVariantStock(v));
+
+    const currentTotalStock = hasVariantsWithStock
+      ? recalculateProductTotalStockFromVariants(prod, prod.stock)
+      : toNonNegInt(prod.stock, 0);
+
+    if (bucket.totalQty > currentTotalStock) {
+      return {
+        ok: false,
+        message: `"${prod.title}" ke liye sirf ${currentTotalStock} piece stock mein available hai (requested: ${bucket.totalQty}).`,
+      };
+    }
+
+    // Track per-variant requested quantity before mutating
+    const perVariantRequested = new Map();
+    let nonVariantRequested = 0;
+
+    for (const entry of bucket.entries) {
+      const vIdx = findMatchingVariantIndex(prod.variants, entry.variant);
+      if (vIdx !== -1 && hasExplicitVariantStock(prod.variants[vIdx])) {
+        const prevReq = perVariantRequested.get(vIdx) || 0;
+        const nextReq = prevReq + entry.qty;
+        const vAvail = toNonNegInt(prod.variants[vIdx].stock, 0);
+        if (nextReq > vAvail) {
+          return {
+            ok: false,
+            message: `"${prod.title}" (${prod.variants[vIdx].label}) ke liye sirf ${vAvail} piece available hai.`,
+          };
+        }
+        perVariantRequested.set(vIdx, nextReq);
+      } else {
+        nonVariantRequested += entry.qty;
+      }
+    }
+
+    if (nonVariantRequested > currentTotalStock) {
+      return {
+        ok: false,
+        message: `"${prod.title}" ke liye sirf ${currentTotalStock} piece stock mein available hai (requested: ${nonVariantRequested}).`,
+      };
+    }
+
+    loadedProducts.set(pid, {
+      prod,
+      hasVariantsWithStock,
+      currentTotalStock,
+      perVariantRequested,
+      nonVariantRequested,
+      prevStock: toNonNegInt(prod.stock, 0),
+      prevVariants: Array.isArray(prod.variants)
+        ? prod.variants.map((v) => ({
+            label: v.label,
+            priceDelta: v.priceDelta,
+            stock: v.stock,
+            inStock: v.inStock,
+          }))
+        : [],
+    });
+  }
+
+  const savedSnapshots = [];
+  try {
+    for (const [, state] of loadedProducts.entries()) {
+      const {
+        prod,
+        hasVariantsWithStock,
+        currentTotalStock,
+        perVariantRequested,
+        nonVariantRequested,
+      } = state;
+
+      if (perVariantRequested.size > 0) {
+        for (const [vIdx, reqQty] of perVariantRequested.entries()) {
+          const curVStock = toNonNegInt(prod.variants[vIdx].stock, 0);
+          const nextVStock = Math.max(0, curVStock - reqQty);
+          prod.variants[vIdx].stock = nextVStock;
+          prod.variants[vIdx].inStock = nextVStock > 0;
+        }
+        prod.stock = recalculateProductTotalStockFromVariants(prod, prod.stock);
+      } else {
+        prod.stock = Math.max(0, currentTotalStock - nonVariantRequested);
+        if (hasVariantsWithStock) {
+          syncVariantInStockFlags(prod);
+        }
+      }
+
+      await prod.save();
+      savedSnapshots.push(state);
+    }
+
+    return { ok: true };
+  } catch (err) {
+    for (const snap of savedSnapshots) {
+      try {
+        snap.prod.stock = snap.prevStock;
+        snap.prod.variants = snap.prevVariants;
+        await snap.prod.save();
+      } catch {
+        // Best-effort rollback
+      }
+    }
+    throw err;
+  }
+};
+
+const restoreStockForOrder = async (orderDoc) => {
+  const items = Array.isArray(orderDoc?.items) ? orderDoc.items : [];
+  if (items.length === 0) return;
+
+  const groupedByProduct = new Map();
+
+  for (const item of items) {
+    const pid = String(item?.productId || "").trim();
+    const qty = Math.max(1, toNonNegInt(item?.qty, 1));
+    if (!mongoose.Types.ObjectId.isValid(pid)) continue;
+
+    if (!groupedByProduct.has(pid)) {
+      groupedByProduct.set(pid, { entries: [] });
+    }
+    groupedByProduct.get(pid).entries.push({ ...item, qty });
+  }
+
+  for (const [pid, bucket] of groupedByProduct.entries()) {
+    const prod = await findProductDocById(pid);
+    if (!prod) continue;
+
+    const perVariantRestore = new Map();
+    let nonVariantRestore = 0;
+
+    for (const entry of bucket.entries) {
+      const vIdx = findMatchingVariantIndex(prod.variants, entry.variant);
+      if (vIdx !== -1 && hasExplicitVariantStock(prod.variants[vIdx])) {
+        perVariantRestore.set(vIdx, (perVariantRestore.get(vIdx) || 0) + entry.qty);
+      } else {
+        nonVariantRestore += entry.qty;
+      }
+    }
+
+    if (perVariantRestore.size > 0) {
+      for (const [vIdx, restQty] of perVariantRestore.entries()) {
+        const curVStock = toNonNegInt(prod.variants[vIdx].stock, 0);
+        const nextVStock = curVStock + restQty;
+        prod.variants[vIdx].stock = nextVStock;
+        prod.variants[vIdx].inStock = nextVStock > 0;
+      }
+      prod.stock = recalculateProductTotalStockFromVariants(prod, prod.stock);
+    } else if (nonVariantRestore > 0) {
+      prod.stock = toNonNegInt(prod.stock, 0) + nonVariantRestore;
+      syncVariantInStockFlags(prod);
+    }
+
+    await prod.save();
+  }
 };
 
 // POST /api/orders
@@ -87,7 +343,7 @@ export const createOrder = async (req, res) => {
     const normalizedItems = rawItems.map((item, idx) => {
       const qty = Math.max(
         1,
-        Math.floor(toNonNegNumber(item.qty ?? item.quantity, 1))
+        toNonNegInt(item.qty ?? item.quantity, 1)
       );
       const price = toNonNegNumber(item.price ?? item.sellingPrice, 0);
       const mrp = Math.max(
@@ -117,6 +373,14 @@ export const createOrder = async (req, res) => {
         lineTotal,
       };
     });
+
+    const stockCheck = await deductStockForItems(normalizedItems);
+    if (!stockCheck.ok) {
+      return res.status(400).json({
+        ok: false,
+        message: stockCheck.message,
+      });
+    }
 
     const computedItemsCount = normalizedItems.reduce(
       (sum, it) => sum + it.qty,
@@ -316,10 +580,10 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
-    if (
-      String(order.status || "").toLowerCase() === "cancelled" &&
-      String(status).toLowerCase() !== "cancelled"
-    ) {
+    const prevStatus = String(order.status || "");
+    const wasAlreadyCancelled = prevStatus.toLowerCase() === "cancelled";
+
+    if (wasAlreadyCancelled && String(status).toLowerCase() !== "cancelled") {
       return res.status(400).json({
         ok: false,
         message: "Cancelled order ka status dubara change nahi ho sakta",
@@ -355,6 +619,10 @@ export const updateOrderStatus = async (req, res) => {
         ok: false,
         message: "Order cancel karne ke liye reason zaroori hai",
       });
+    }
+
+    if (!wasAlreadyCancelled && status === "Cancelled") {
+      await restoreStockForOrder(order);
     }
 
     order.status = status;

@@ -4,6 +4,8 @@ const variantSchema = new mongoose.Schema(
   {
     label: { type: String, required: true, trim: true },
     priceDelta: { type: Number, default: 0 },
+    stock: { type: Number, default: 0, min: 0 },
+    inStock: { type: Boolean, default: true },
   },
   { _id: false }
 );

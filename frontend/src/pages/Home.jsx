@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Link } from "react-router-dom";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import api from "../api/axios";
 import ProductCard from "../components/ProductCard";
-import { categoriesData, mockProducts } from "../data/mockProducts";
+import { categoriesData } from "../data/mockProducts";
 
 const HOME_PRODUCTS_CACHE_KEY = "zd_home_products_cache_v1";
 
@@ -12,7 +12,7 @@ const readCachedHomeProducts = () => {
     const raw = sessionStorage.getItem(HOME_PRODUCTS_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+    return Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -20,10 +20,22 @@ const readCachedHomeProducts = () => {
 
 const writeCachedHomeProducts = (list) => {
   try {
-    sessionStorage.setItem(HOME_PRODUCTS_CACHE_KEY, JSON.stringify(list));
+    sessionStorage.setItem(
+      HOME_PRODUCTS_CACHE_KEY,
+      JSON.stringify(Array.isArray(list) ? list : [])
+    );
   } catch {
     // Ignore storage quota errors
   }
+};
+
+const extractProductsList = (data) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.products)) return data.products;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.data?.products)) return data.data.products;
+  return [];
 };
 
 const slides = [
@@ -88,39 +100,32 @@ const categoryFilters = [
 
 const Home = ({ onAddToCart }) => {
   const cachedProducts = useMemo(() => readCachedHomeProducts(), []);
-  const [products, setProducts] = useState(cachedProducts || mockProducts);
+  const [products, setProducts] = useState(cachedProducts ?? []);
+  const [loading, setLoading] = useState(cachedProducts === null);
   const [current, setCurrent] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const touchStartX = useRef(null);
   const touchEndX = useRef(null);
 
-  useEffect(() => {
-    let active = true;
+  const loadLiveProducts = useCallback(async ({ showSpinner = false } = {}) => {
+    if (showSpinner) setLoading(true);
+    try {
+      const { data } = await api.get("/products");
+      const list = extractProductsList(data);
 
-    const loadLiveProducts = async () => {
-      try {
-        const { data } = await api.get("/products");
-        const list = Array.isArray(data?.products)
-          ? data.products
-          : Array.isArray(data)
-          ? data
-          : [];
-
-        if (!active || list.length === 0) return;
-        setProducts(list);
-        writeCachedHomeProducts(list);
-      } catch {
-        // Keep cached or mockProducts fallback if request fails
-      }
-    };
-
-    loadLiveProducts();
-
-    return () => {
-      active = false;
-    };
+      setProducts(list);
+      writeCachedHomeProducts(list);
+    } catch {
+      // Keep current state if request fails
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadLiveProducts({ showSpinner: cachedProducts === null });
+  }, [loadLiveProducts, cachedProducts]);
 
   const goToNext = () => {
     setCurrent((prev) => (prev + 1) % slides.length);
@@ -394,7 +399,16 @@ const Home = ({ onAddToCart }) => {
             </Link>
           </div>
 
-          {filteredProducts.length > 0 ? (
+          {loading && products.length === 0 ? (
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
+              {Array.from({ length: 5 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="bg-white rounded-xl border border-gray-200 p-4 h-72 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : filteredProducts.length > 0 ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-5">
               {filteredProducts.map((product, idx) => (
                 <ProductCard
@@ -405,17 +419,31 @@ const Home = ({ onAddToCart }) => {
               ))}
             </div>
           ) : (
-            <div className="bg-white rounded-xl border border-gray-200 p-8 text-center">
-              <p className="text-sm font-bold text-gray-700 mb-3">
-                Is category mein abhi koi item nahi mila
+            <div className="bg-white rounded-xl border border-gray-200 p-8 text-center space-y-3">
+              <p className="text-sm font-bold text-gray-700">
+                {products.length === 0
+                  ? "Database mein abhi koi product add nahi hai"
+                  : "Is category mein abhi koi item nahi mila"}
               </p>
-              <button
-                type="button"
-                onClick={() => setSelectedCategory("All")}
-                className="bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
-              >
-                Show All Products
-              </button>
+              <div className="flex items-center justify-center gap-2.5">
+                {products.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory("All")}
+                    className="bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                  >
+                    Show All Products
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => loadLiveProducts({ showSpinner: true })}
+                  className="inline-flex items-center gap-1.5 bg-gray-900 hover:bg-gray-800 text-white text-xs font-bold px-4 py-2 rounded-md cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Refresh
+                </button>
+              </div>
             </div>
           )}
         </section>

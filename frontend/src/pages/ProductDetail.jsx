@@ -12,7 +12,6 @@ import {
   Plus,
 } from "lucide-react";
 import api from "../api/axios";
-import { mockProducts } from "../data/mockProducts";
 import ProductCard from "../components/ProductCard";
 
 const COLOR_DOT_MAP = {
@@ -108,6 +107,7 @@ const getProductVariants = (
           label: clean,
           priceDelta: 0,
           mrp: baseMrp,
+          stock: stockVal,
           inStock: stockVal > 0,
         };
       }
@@ -128,20 +128,24 @@ const getProductVariants = (
           ? Math.max(0, baseMrp + delta)
           : 0;
 
-      const vStock =
-        v.stock !== undefined && v.stock !== ""
-          ? parseStrictNumber(v.stock, 0)
-          : v.inStock !== undefined
-          ? Boolean(v.inStock)
-            ? stockVal
-            : 0
-          : stockVal;
+      const hasExplicitStock =
+        v.stock !== undefined &&
+        v.stock !== null &&
+        String(v.stock).trim() !== "";
+      const vStock = hasExplicitStock
+        ? Math.max(0, Math.floor(parseStrictNumber(v.stock, 0)))
+        : v.inStock !== undefined
+        ? Boolean(v.inStock)
+          ? stockVal
+          : 0
+        : stockVal;
 
       return {
         label,
         priceDelta: delta,
         mrp: vMrp,
-        inStock: vStock > 0,
+        stock: Math.min(stockVal, vStock),
+        inStock: Math.min(stockVal, vStock) > 0,
       };
     })
     .filter(Boolean);
@@ -293,6 +297,15 @@ const getDetailRows = (
   return rows;
 };
 
+const extractProductsList = (data) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.products)) return data.products;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.data?.products)) return data.data.products;
+  return [];
+};
+
 const readCachedCatalog = () => {
   try {
     const homeRaw = sessionStorage.getItem("zd_home_products_cache_v1");
@@ -303,9 +316,15 @@ const readCachedCatalog = () => {
       ...(Array.isArray(homeList) ? homeList : []),
       ...(Array.isArray(shopList) ? shopList : []),
     ];
-    return merged.length > 0 ? merged : mockProducts;
+    const seen = new Set();
+    return merged.filter((item) => {
+      const key = String(item?._id || item?.id || "");
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   } catch {
-    return mockProducts;
+    return [];
   }
 };
 
@@ -331,7 +350,6 @@ const ProductDetail = ({ onAddToCart }) => {
     const cachedMatch =
       location.state?.product ||
       catalog.find((item) => String(item._id || item.id) === String(id)) ||
-      mockProducts.find((item) => String(item._id || item.id) === String(id)) ||
       null;
 
     if (cachedMatch) {
@@ -344,24 +362,20 @@ const ProductDetail = ({ onAddToCart }) => {
     const fetchLiveProduct = async () => {
       try {
         const { data } = await api.get("/products");
-        const list = Array.isArray(data?.products)
-          ? data.products
-          : Array.isArray(data)
-          ? data
-          : [];
+        const list = extractProductsList(data);
 
         if (!active) return;
-        if (list.length > 0) {
-          setCatalog(list);
-          const found = list.find(
-            (item) => String(item._id || item.id) === String(id)
-          );
-          if (found) {
-            setProduct(found);
-          }
+        setCatalog(list);
+        const found = list.find(
+          (item) => String(item._id || item.id) === String(id)
+        );
+        if (found) {
+          setProduct(found);
+        } else if (!location.state?.product) {
+          setProduct(null);
         }
       } catch {
-        // Fallback to cached/mock product
+        // Keep current product state if request fails
       } finally {
         if (active) setLoadingProduct(false);
       }
@@ -386,7 +400,10 @@ const ProductDetail = ({ onAddToCart }) => {
     0,
     parseStrictNumber(product?.mrp ?? product?.originalPrice, basePrice)
   );
-  const stockNum = Math.max(0, parseStrictNumber(product?.stock, 0));
+  const stockNum = Math.max(
+    0,
+    Math.floor(parseStrictNumber(product?.stock, 0))
+  );
 
   const productVariants = useMemo(
     () => getProductVariants(product, basePrice, baseMrp, stockNum),
@@ -413,6 +430,23 @@ const ProductDetail = ({ onAddToCart }) => {
   const touchStartY = useRef(null);
   const touchDeltaX = useRef(0);
 
+  const activeVariant = productVariants[selectedVariantIdx] || null;
+  const availableStockForSelection = activeVariant
+    ? Math.max(
+        0,
+        Math.min(stockNum, parseStrictNumber(activeVariant.stock, stockNum))
+      )
+    : stockNum;
+
+  const isOutOfStock =
+    stockNum <= 0 ||
+    availableStockForSelection <= 0 ||
+    (activeVariant && !activeVariant.inStock);
+
+  const maxAllowedQty = isOutOfStock
+    ? 0
+    : Math.max(1, Math.min(10, availableStockForSelection));
+
   useEffect(() => {
     setSelectedColor(productColors[0] || "");
     setSelectedVariantIdx(0);
@@ -422,6 +456,14 @@ const ProductDetail = ({ onAddToCart }) => {
     setZoomOrigin({ x: 50, y: 50 });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [id, productColors]);
+
+  useEffect(() => {
+    if (isOutOfStock) {
+      setQuantity(1);
+      return;
+    }
+    setQuantity((prev) => Math.max(1, Math.min(maxAllowedQty, prev)));
+  }, [maxAllowedQty, isOutOfStock]);
 
   useEffect(() => {
     if (!isZooming || !zoomPanelRef.current) return;
@@ -463,7 +505,6 @@ const ProductDetail = ({ onAddToCart }) => {
     }
   }, [gallery.length, selectedImage]);
 
-  const activeVariant = productVariants[selectedVariantIdx] || null;
   const effectivePrice = Math.max(
     0,
     basePrice + parseStrictNumber(activeVariant?.priceDelta, 0)
@@ -491,7 +532,7 @@ const ProductDetail = ({ onAddToCart }) => {
         mrpPrice,
         selectedColor,
         activeVariant?.label,
-        stockNum
+        availableStockForSelection
       ),
     [
       product,
@@ -499,7 +540,7 @@ const ProductDetail = ({ onAddToCart }) => {
       mrpPrice,
       selectedColor,
       activeVariant,
-      stockNum,
+      availableStockForSelection,
     ]
   );
 
@@ -589,25 +630,35 @@ const ProductDetail = ({ onAddToCart }) => {
     touchDeltaX.current = 0;
   };
 
-  const buildCartItem = () => ({
-    ...product,
-    price: effectivePrice,
-    sellingPrice: effectivePrice,
-    mrp: mrpPrice || effectivePrice,
-    selectedColor: selectedColor || product.color || "",
-    selectedVariant:
-      activeVariant?.label || product.storage || product.ram || "",
-  });
+  const buildCartItem = () => {
+    const chosenVariant =
+      activeVariant?.label || product.storage || product.ram || "";
+    const chosenColor = selectedColor || product.color || "";
+    return {
+      ...product,
+      stock: availableStockForSelection,
+      price: effectivePrice,
+      sellingPrice: effectivePrice,
+      mrp: mrpPrice || effectivePrice,
+      variant: chosenVariant,
+      selectedVariant: chosenVariant,
+      color: chosenColor,
+      selectedColor: chosenColor,
+    };
+  };
 
   const handleAdd = () => {
+    if (isOutOfStock) return;
+    const safeQty = Math.max(1, Math.min(maxAllowedQty, quantity));
     if (onAddToCart) {
-      onAddToCart(buildCartItem(), quantity);
+      onAddToCart(buildCartItem(), safeQty);
     }
     setAddedToast(true);
     setTimeout(() => setAddedToast(false), 2000);
   };
 
   const handleBuyNow = () => {
+    if (isOutOfStock) return;
     handleAdd();
     navigate("/cart");
   };
@@ -643,8 +694,6 @@ const ProductDetail = ({ onAddToCart }) => {
   const lensPercent = Math.round(100 / ZOOM_SCALE);
   const translateX = panelSize.width / 2 - cursorPos.x * ZOOM_SCALE;
   const translateY = panelSize.height / 2 - cursorPos.y * ZOOM_SCALE;
-  const isOutOfStock =
-    stockNum === 0 || (activeVariant && !activeVariant.inStock);
 
   const ratingVal = parseStrictNumber(product.rating, 0);
   const reviewsCountVal = parseStrictNumber(
@@ -968,12 +1017,18 @@ const ProductDetail = ({ onAddToCart }) => {
 
                 <div
                   className={`text-xs font-bold ${
-                    isOutOfStock ? "text-red-600" : "text-emerald-700"
+                    isOutOfStock
+                      ? "text-red-600"
+                      : availableStockForSelection <= 3
+                      ? "text-amber-600"
+                      : "text-emerald-700"
                   }`}
                 >
                   {isOutOfStock
                     ? "Currently Out of Stock"
-                    : "In Stock — Ready for Dispatch & Pickup"}
+                    : availableStockForSelection <= 3
+                    ? `Only ${availableStockForSelection} left in stock`
+                    : `In Stock (${availableStockForSelection} available)`}
                 </div>
 
                 {/* Quantity Selector */}
@@ -982,19 +1037,23 @@ const ProductDetail = ({ onAddToCart }) => {
                   <div className="inline-flex items-center border border-gray-300 rounded-md bg-white">
                     <button
                       type="button"
+                      disabled={isOutOfStock || quantity <= 1}
                       onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                      className="p-2 hover:bg-gray-100 cursor-pointer"
+                      className="p-2 hover:bg-gray-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                       aria-label="Decrease quantity"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
-                    <span className="px-3 font-bold text-gray-900">
-                      {quantity}
+                    <span className="px-3 font-bold text-gray-900 tabular-nums">
+                      {isOutOfStock ? 0 : quantity}
                     </span>
                     <button
                       type="button"
-                      onClick={() => setQuantity((q) => Math.min(10, q + 1))}
-                      className="p-2 hover:bg-gray-100 cursor-pointer"
+                      disabled={isOutOfStock || quantity >= maxAllowedQty}
+                      onClick={() =>
+                        setQuantity((q) => Math.min(maxAllowedQty, q + 1))
+                      }
+                      className="p-2 hover:bg-gray-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                       aria-label="Increase quantity"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1002,13 +1061,21 @@ const ProductDetail = ({ onAddToCart }) => {
                   </div>
                 </div>
 
+                {!isOutOfStock && (
+                  <p className="text-[11px] text-gray-500">
+                    Max orderable right now:{" "}
+                    <strong className="text-gray-800">{maxAllowedQty}</strong>{" "}
+                    {maxAllowedQty === 1 ? "piece" : "pieces"}
+                  </p>
+                )}
+
                 {/* Buttons */}
                 <div className="space-y-2.5 pt-1">
                   <button
                     type="button"
                     disabled={isOutOfStock}
                     onClick={handleAdd}
-                    className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
+                    className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
                   >
                     <ShoppingCart className="w-4 h-4" />
                     Add to Cart
@@ -1018,7 +1085,7 @@ const ProductDetail = ({ onAddToCart }) => {
                     type="button"
                     disabled={isOutOfStock}
                     onClick={handleBuyNow}
-                    className="w-full bg-[#131921] hover:bg-[#232F3E] disabled:opacity-50 text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer"
+                    className="w-full bg-[#131921] hover:bg-[#232F3E] disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs sm:text-sm py-3 rounded-lg flex items-center justify-center gap-2 transition cursor-pointer"
                   >
                     <Zap className="w-4 h-4 text-orange-400" />
                     Buy Now

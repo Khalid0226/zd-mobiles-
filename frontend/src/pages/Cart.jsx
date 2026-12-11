@@ -24,10 +24,8 @@ import {
   X,
 } from "lucide-react";
 import api from "../api/axios";
-import { mockProducts } from "../data/mockProducts";
 
 const DEFAULT_PINCODE = "380021";
-const CART_ADDONS_CACHE_KEY = "zd_shop_products_cache_v1";
 
 const PICKUP_BRANCHES = [
   {
@@ -136,6 +134,11 @@ const REGION_BY_FIRST_DIGIT = {
   },
 };
 
+const toNonNegInt = (val, fallback = 0) => {
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : fallback;
+};
+
 const getItemPrice = (item) =>
   Number(item?.price ?? item?.sellingPrice ?? item?.offerPrice ?? 0) || 0;
 
@@ -156,21 +159,68 @@ const getItemVariantLabel = (item) => {
 };
 
 const getCartLineKey = (item, idx = 0) => {
-  const baseId = String(item?.lineKey || item?.productId || item?._id || `item_${idx}`);
+  const baseId = String(
+    item?.lineKey || item?.productId || item?._id || `item_${idx}`
+  );
   const variant = getItemVariantLabel(item).toLowerCase();
   const price = getItemPrice(item);
   return `${baseId}__${variant}__${price}`;
 };
 
-const readCachedCatalog = () => {
-  try {
-    const raw = sessionStorage.getItem(CART_ADDONS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
-  } catch {
-    return null;
+const resolveItemMaxStock = (item, catalogList = []) => {
+  const pid = String(item?.productId || item?._id || item?.id || "").trim();
+  const matchedCatalog = Array.isArray(catalogList)
+    ? catalogList.find((p) => String(p?._id || p?.id || "") === pid)
+    : null;
+
+  const source = matchedCatalog || item;
+  const hasStockField =
+    source?.stock !== undefined &&
+    source?.stock !== null &&
+    String(source?.stock).trim() !== "";
+
+  if (!hasStockField) return null;
+
+  let stockLimit = Math.max(0, toNonNegInt(source.stock, 0));
+
+  const variantLabel = String(
+    item?.variant || item?.selectedVariant || item?.storage || ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (variantLabel && Array.isArray(source?.variants)) {
+    const matchedVariant = source.variants.find(
+      (v) =>
+        v &&
+        typeof v === "object" &&
+        String(v.label || v.name || "")
+          .trim()
+          .toLowerCase() === variantLabel
+    );
+    if (
+      matchedVariant &&
+      matchedVariant.stock !== undefined &&
+      matchedVariant.stock !== null &&
+      String(matchedVariant.stock).trim() !== ""
+    ) {
+      stockLimit = Math.min(
+        stockLimit,
+        Math.max(0, toNonNegInt(matchedVariant.stock, 0))
+      );
+    }
   }
+
+  return stockLimit;
+};
+
+const extractProductsList = (data) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.products)) return data.products;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.data)) return data.data;
+  if (Array.isArray(data?.data?.products)) return data.data.products;
+  return [];
 };
 
 const getAllIndiaDeliveryEstimate = (rawPincode = "", subtotal = 0) => {
@@ -342,9 +392,7 @@ const Cart = ({
   const [couponDiscount, setCouponDiscount] = useState(0);
   const [couponMessage, setCouponMessage] = useState("");
   const [savedItems, setSavedItems] = useState([]);
-  const [catalogProducts, setCatalogProducts] = useState(
-    () => readCachedCatalog() || mockProducts
-  );
+  const [catalogProducts, setCatalogProducts] = useState([]);
   const [sessionUser, setSessionUser] = useState(() => readStoredUser());
   const [addedId, setAddedId] = useState(null);
   const [orderSuccess, setOrderSuccess] = useState(null);
@@ -398,16 +446,12 @@ const Cart = ({
     const fetchAddons = async () => {
       try {
         const { data } = await api.get("/products");
-        const list = Array.isArray(data?.products)
-          ? data.products
-          : Array.isArray(data)
-          ? data
-          : [];
-        if (active && list.length > 0) {
+        const list = extractProductsList(data);
+        if (active) {
           setCatalogProducts(list);
         }
       } catch {
-        // Keep cached or mockProducts fallback
+        if (active) setCatalogProducts([]);
       }
     };
     fetchAddons();
@@ -431,7 +475,13 @@ const Cart = ({
   const cartLines = useMemo(
     () =>
       (Array.isArray(cart) ? cart : []).map((item, idx) => {
-        const qty = Math.max(1, Number(item?.qty || 1));
+        const rawQty = Math.max(1, Number(item?.qty || 1));
+        const maxStock = resolveItemMaxStock(item, catalogProducts);
+        const isOutOfStock = maxStock !== null && maxStock <= 0;
+        const effectiveMaxQty =
+          maxStock === null ? null : maxStock <= 0 ? 1 : maxStock;
+        const qty =
+          effectiveMaxQty !== null ? Math.min(rawQty, effectiveMaxQty) : rawQty;
         const unitPrice = getItemPrice(item);
         const unitMrp = getItemMrp(item);
         const variantLabel = getItemVariantLabel(item);
@@ -444,6 +494,8 @@ const Cart = ({
           _itemId: itemId,
           _actionId: actionId,
           _variantLabel: variantLabel,
+          _maxStock: maxStock,
+          _isOutOfStock: isOutOfStock,
           _qty: qty,
           _unitPrice: unitPrice,
           _unitMrp: unitMrp,
@@ -451,8 +503,20 @@ const Cart = ({
           _lineMrpTotal: unitMrp * qty,
         };
       }),
-    [cart]
+    [cart, catalogProducts]
   );
+
+  const handleIncreaseQty = (line) => {
+    if (!onUpdateQty) return;
+    if (line._maxStock !== null && line._qty >= line._maxStock) {
+      setErrorMsg(
+        `"${line.title}" ke liye max ${line._maxStock} piece stock mein available hai.`
+      );
+      return;
+    }
+    setErrorMsg("");
+    onUpdateQty(line._actionId, line._qty + 1);
+  };
 
   const totalItems = cartLines.reduce((sum, line) => sum + line._qty, 0);
   const subtotal = cartLines.reduce((sum, line) => sum + line._lineTotal, 0);
@@ -504,6 +568,11 @@ const Cart = ({
 
   const handleQuickAdd = (product) => {
     if (!onAddToCart) return;
+    const stockCap = resolveItemMaxStock(product, catalogProducts);
+    if (stockCap !== null && stockCap <= 0) {
+      setErrorMsg(`"${product.title}" abhi Out of Stock hai.`);
+      return;
+    }
     onAddToCart(
       {
         ...product,
@@ -527,12 +596,26 @@ const Cart = ({
   const handleMoveToCart = (savedItem, idx) => {
     const key = getCartLineKey(savedItem, idx);
     setSavedItems((prev) => prev.filter((s, i) => getCartLineKey(s, i) !== key));
-    onAddToCart && onAddToCart(savedItem, Math.max(1, Number(savedItem?.qty || 1)));
+    const stockCap = resolveItemMaxStock(savedItem, catalogProducts);
+    const desiredQty = Math.max(1, Number(savedItem?.qty || 1));
+    const safeQty =
+      stockCap !== null && stockCap > 0 ? Math.min(desiredQty, stockCap) : desiredQty;
+    onAddToCart && onAddToCart(savedItem, safeQty);
   };
 
   const handleCheckout = async (e) => {
     e.preventDefault();
     setErrorMsg("");
+
+    const overStockLine = cartLines.find(
+      (line) => line._maxStock !== null && line._qty > line._maxStock
+    );
+    if (overStockLine) {
+      setErrorMsg(
+        `"${overStockLine.title}" ke liye sirf ${overStockLine._maxStock} piece available hai. Kripya quantity kam karein.`
+      );
+      return;
+    }
 
     let activeUser = effectiveUser;
     if (!activeUser) {
@@ -573,7 +656,7 @@ const Cart = ({
         _id: line._itemId,
         title: line.title || line.name || "Store Item",
         brand: line.brand || "ZD Mobile",
-        variant: line._variantLabel || undefined,
+        variant: line._variantLabel || "",
         image: line.image || "",
         qty: line._qty,
         price: line._unitPrice,
@@ -724,7 +807,6 @@ const Cart = ({
   return (
     <div className="bg-gray-100 min-h-screen py-6 sm:py-8">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 space-y-6">
-        {/* Header + Delivery Bar */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 space-y-3 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -794,113 +876,135 @@ const Cart = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column: Items + Quick Add-ons + Saved */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-4">
-            {cartLines.map((line) => (
-              <div
-                key={line._lineKey}
-                className="bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row gap-4 sm:items-center shadow-xs"
-              >
-                <Link
-                  to={`/product/${line._itemId}`}
-                  className="w-20 h-20 rounded-lg bg-gray-50 border border-gray-100 p-2 shrink-0 flex items-center justify-center self-center sm:self-auto"
+            {cartLines.map((line) => {
+              const isIncDisabled =
+                line._maxStock !== null && line._qty >= line._maxStock;
+
+              return (
+                <div
+                  key={line._lineKey}
+                  className="bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row gap-4 sm:items-center shadow-xs"
                 >
-                  <img
-                    src={line.image}
-                    alt={line.title}
-                    className="w-full h-full object-contain"
-                  />
-                </Link>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-bold text-orange-600 uppercase">
-                      {line.brand || "ZD Mobile"}
-                    </span>
-                    {line._variantLabel && (
-                      <span className="text-[11px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-2 py-0.5 rounded-md">
-                        {line._variantLabel}
-                      </span>
-                    )}
-                  </div>
-
                   <Link
                     to={`/product/${line._itemId}`}
-                    className="block text-sm sm:text-base font-extrabold text-gray-900 hover:text-orange-600 truncate mt-0.5"
+                    className="w-20 h-20 rounded-lg bg-gray-50 border border-gray-100 p-2 shrink-0 flex items-center justify-center self-center sm:self-auto"
                   >
-                    {line.title}
+                    <img
+                      src={line.image}
+                      alt={line.title}
+                      className="w-full h-full object-contain"
+                    />
                   </Link>
 
-                  <div className="flex flex-wrap items-baseline gap-2 mt-1">
-                    <span className="text-base font-black text-gray-900 tabular-nums">
-                      ₹{line._unitPrice.toLocaleString("en-IN")}
-                    </span>
-                    {line._unitMrp > line._unitPrice && (
-                      <span className="text-xs text-gray-400 line-through tabular-nums">
-                        ₹{line._unitMrp.toLocaleString("en-IN")}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-orange-600 uppercase">
+                        {line.brand || "ZD Mobile"}
                       </span>
-                    )}
-                    <span className="text-[11px] text-gray-500">
-                      per unit
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-2.5 border-t border-gray-100">
-                    <div className="inline-flex items-center border border-gray-300 rounded-lg">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateQty && onUpdateQty(line._actionId, line._qty - 1)
-                        }
-                        className="p-1.5 hover:bg-gray-100 cursor-pointer"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="px-3 text-xs font-bold tabular-nums">
-                        {line._qty}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateQty && onUpdateQty(line._actionId, line._qty + 1)
-                        }
-                        className="p-1.5 hover:bg-gray-100 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
+                      {line._variantLabel && (
+                        <span className="text-[11px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-2 py-0.5 rounded-md">
+                          {line._variantLabel}
+                        </span>
+                      )}
+                      {line._maxStock !== null && (
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                            line._maxStock <= 0
+                              ? "text-red-700 bg-red-50 border border-red-200"
+                              : line._maxStock <= 3
+                              ? "text-amber-700 bg-amber-50 border border-amber-200"
+                              : "text-emerald-700 bg-emerald-50 border border-emerald-200"
+                          }`}
+                        >
+                          {line._maxStock <= 0
+                            ? "Out of Stock"
+                            : `Max ${line._maxStock} available`}
+                        </span>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-4 text-xs font-semibold">
-                      <button
-                        type="button"
-                        onClick={() => handleSaveLater(line)}
-                        className="inline-flex items-center gap-1 text-gray-600 hover:text-orange-600 cursor-pointer"
-                      >
-                        <Bookmark className="w-3.5 h-3.5" /> Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveItem && onRemoveItem(line._actionId)}
-                        className="inline-flex items-center gap-1 text-red-600 hover:underline cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Remove
-                      </button>
+                    <Link
+                      to={`/product/${line._itemId}`}
+                      className="block text-sm sm:text-base font-extrabold text-gray-900 hover:text-orange-600 truncate mt-0.5"
+                    >
+                      {line.title}
+                    </Link>
+
+                    <div className="flex flex-wrap items-baseline gap-2 mt-1">
+                      <span className="text-base font-black text-gray-900 tabular-nums">
+                        ₹{line._unitPrice.toLocaleString("en-IN")}
+                      </span>
+                      {line._unitMrp > line._unitPrice && (
+                        <span className="text-xs text-gray-400 line-through tabular-nums">
+                          ₹{line._unitMrp.toLocaleString("en-IN")}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-gray-500">
+                        per unit
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-2.5 border-t border-gray-100">
+                      <div className="inline-flex items-center border border-gray-300 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateQty &&
+                            onUpdateQty(line._actionId, line._qty - 1)
+                          }
+                          className="p-1.5 hover:bg-gray-100 cursor-pointer"
+                          aria-label="Decrease cart quantity"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="px-3 text-xs font-bold tabular-nums">
+                          {line._qty}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isIncDisabled}
+                          onClick={() => handleIncreaseQty(line)}
+                          className="p-1.5 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          aria-label="Increase cart quantity"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-4 text-xs font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveLater(line)}
+                          className="inline-flex items-center gap-1 text-gray-600 hover:text-orange-600 cursor-pointer"
+                        >
+                          <Bookmark className="w-3.5 h-3.5" /> Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRemoveItem && onRemoveItem(line._actionId)
+                          }
+                          className="inline-flex items-center gap-1 text-red-600 hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Remove
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="sm:text-right shrink-0">
-                  <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
-                    Item Total
-                  </span>
-                  <span className="font-black text-gray-900 text-sm sm:text-base tabular-nums">
-                    ₹{line._lineTotal.toLocaleString("en-IN")}
-                  </span>
+                  <div className="sm:text-right shrink-0">
+                    <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
+                      Item Total
+                    </span>
+                    <span className="font-black text-gray-900 text-sm sm:text-base tabular-nums">
+                      ₹{line._lineTotal.toLocaleString("en-IN")}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
-            {/* Frequently Bought Together */}
             {quickAddons.length > 0 && (
               <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 space-y-3 shadow-xs">
                 <h2 className="text-sm sm:text-base font-extrabold text-gray-900">
@@ -946,7 +1050,6 @@ const Cart = ({
               </div>
             )}
 
-            {/* Saved for Later */}
             {savedItems.length > 0 && (
               <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-2.5 shadow-xs">
                 <h2 className="text-sm font-extrabold text-gray-900">
@@ -980,12 +1083,10 @@ const Cart = ({
             )}
           </div>
 
-          {/* Right Column: Detailed Order Summary + Amazon-Style Payment + Checkout */}
           <form
             onSubmit={handleCheckout}
             className="lg:col-span-5 xl:col-span-4 bg-white rounded-xl border border-gray-200 p-5 space-y-5 sticky top-20 shadow-xs"
           >
-            {/* Detailed Order Summary */}
             <div className="space-y-3">
               <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
                 <h2 className="text-base sm:text-lg font-black text-gray-900 flex items-center gap-1.5">
@@ -997,7 +1098,6 @@ const Cart = ({
                 </span>
               </div>
 
-              {/* Product-wise Price Breakdown */}
               <div className="bg-orange-50/40 border border-orange-200/70 rounded-xl p-3 space-y-2">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-gray-700">
                   Product-Wise Price
@@ -1025,7 +1125,6 @@ const Cart = ({
                 </div>
               </div>
 
-              {/* Coupon Box */}
               <div className="space-y-1.5 bg-gray-50/90 border border-gray-200/80 rounded-xl p-3">
                 <div className="flex items-center justify-between text-xs font-bold">
                   <span className="inline-flex items-center gap-1 text-gray-700">
@@ -1072,7 +1171,6 @@ const Cart = ({
                 )}
               </div>
 
-              {/* Price Breakdown Rows */}
               <div className="space-y-2 text-xs sm:text-sm">
                 <div className="flex justify-between text-gray-600">
                   <span>Items Total (MRP)</span>
@@ -1159,7 +1257,6 @@ const Cart = ({
               </div>
             </div>
 
-            {/* Fulfillment & Customer Details */}
             <div className="space-y-3 pt-2 border-t border-gray-100">
               <p className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
                 Delivery / Pickup &amp; Customer Info
@@ -1341,7 +1438,6 @@ const Cart = ({
               </div>
             </div>
 
-            {/* Amazon-Style Payment Method Selector */}
             <div className="space-y-2.5 pt-2 border-t border-gray-100">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-gray-800">
@@ -1361,10 +1457,10 @@ const Cart = ({
                     <label
                       key={option.id}
                       onClick={() => setPaymentMethod(option.id)}
-                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
                         active
-                          ? "border-orange-500 bg-orange-50/60 ring-1 ring-orange-500/30"
-                          : "border-gray-200 bg-white hover:bg-gray-50"
+                          ? "border-orange-500 bg-orange-50/70 shadow-2xs"
+                          : "border-gray-200 hover:bg-gray-50"
                       }`}
                     >
                       <input
@@ -1374,37 +1470,44 @@ const Cart = ({
                         onChange={() => setPaymentMethod(option.id)}
                         className="mt-1 accent-orange-600 cursor-pointer"
                       />
-                      <div className="w-8 h-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center shrink-0 text-gray-800">
-                        <Icon className="w-4 h-4 text-orange-600" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-extrabold text-gray-900">
-                          {option.title}
-                        </p>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-gray-900">
+                            {option.title}
+                          </span>
+                          <Icon
+                            className={`w-4 h-4 shrink-0 ${
+                              active ? "text-orange-600" : "text-gray-500"
+                            }`}
+                          />
+                        </div>
                         <p className="text-[11px] text-gray-500 leading-snug mt-0.5">
                           {option.subtitle}
                         </p>
+
+                        {active && option.needsUpiInput && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-2 pt-2 border-t border-orange-200/70"
+                          >
+                            <input
+                              type="text"
+                              value={upiId}
+                              onChange={(e) => setUpiId(e.target.value)}
+                              placeholder="Enter UPI ID (e.g. name@okaxis) — Optional"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+                            />
+                          </div>
+                        )}
                       </div>
                     </label>
                   );
                 })}
               </div>
-
-              {selectedPaymentMeta.needsUpiInput && (
-                <div className="pt-1">
-                  <input
-                    type="text"
-                    value={upiId}
-                    onChange={(e) => setUpiId(e.target.value)}
-                    placeholder="Enter UPI ID (e.g. name@okicici) — Optional"
-                    className="w-full px-3 py-2 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                  />
-                </div>
-              )}
             </div>
 
             {errorMsg && (
-              <p className="text-xs font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              <p className="text-xs text-red-600 font-bold bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                 {errorMsg}
               </p>
             )}
@@ -1412,65 +1515,69 @@ const Cart = ({
             <button
               type="submit"
               disabled={submittingOrder}
-              className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl shadow-sm transition cursor-pointer tabular-nums"
+              className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl transition cursor-pointer shadow-sm"
             >
               {submittingOrder
-                ? "Placing Order..."
+                ? "Order Place Ho Raha Hai..."
                 : `Place Order • ₹${grandTotal.toLocaleString("en-IN")}`}
             </button>
           </form>
         </div>
       </div>
 
-      {/* Login Required Popup Before Placing Order */}
       {showLoginModal && (
         <div
           onClick={() => setShowLoginModal(false)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full max-w-md rounded-2xl border border-gray-200 shadow-2xl overflow-hidden"
+            className="bg-white w-full max-w-sm rounded-2xl border border-gray-200 shadow-2xl p-5 space-y-4"
           >
-            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+            <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2">
-                <LogIn className="w-5 h-5 text-orange-400 shrink-0" />
-                <h3 className="text-sm sm:text-base font-black">
-                  Login Required To Place Order
-                </h3>
+                <span className="w-9 h-9 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                  <LogIn className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-gray-900">
+                    Login Required
+                  </h3>
+                  <p className="text-[11px] text-gray-500">
+                    Order place karne ke liye account mein login karein
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowLoginModal(false)}
-                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
                 aria-label="Close login modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-3 text-xs sm:text-sm text-gray-700">
-              <p>
-                Aapka order save aur track karne ke liye pehle apne account mein{" "}
-                <strong className="text-gray-900">Login</strong> karna zaroori
-                hai.
-              </p>
-            </div>
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Aapka cart safe hai. Login karne ke baad aap turant apna order
+              confirm kar sakte hain.
+            </p>
 
-            <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2.5">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setShowLoginModal(false)}
-                className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
+                className="px-3.5 py-2 rounded-lg border border-gray-300 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={goToLogin}
-                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-xs font-extrabold text-white cursor-pointer shadow-xs"
               >
-                Login Now
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Login to Continue</span>
               </button>
             </div>
           </div>

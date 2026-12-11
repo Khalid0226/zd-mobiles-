@@ -15,10 +15,22 @@ import api from "../../../api/axios";
 const ADMIN_PRODUCTS_CACHE_KEY = "zd_admin_products_cache_v1";
 const emptyImages = ["", "", "", "", "", ""];
 
-const createEmptyVariant = () => ({
+const createEmptyVariant = (defaultStock = "10") => ({
   label: "",
   priceDelta: "0",
+  stock: String(defaultStock ?? "10"),
 });
+
+const parseStrictInt = (val, fallback = 0) => {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? Math.max(0, Math.floor(val)) : fallback;
+  }
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(String(val).trim());
+  return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
+};
 
 const initialFormState = {
   title: "",
@@ -37,7 +49,7 @@ const initialFormState = {
   inTheBox: "1 Main Unit, Accessories & GST Invoice",
   description: "",
   highlightsText: "",
-  variants: [createEmptyVariant()],
+  variants: [createEmptyVariant("10")],
   images: [...emptyImages],
 };
 
@@ -59,13 +71,17 @@ const extractInitialImages = (found) => {
   return Array.from({ length: 6 }, (_, idx) => uniqueList[idx] || "");
 };
 
-const extractInitialVariants = (found, basePriceNum = 0) => {
+const extractInitialVariants = (found, basePriceNum = 0, baseStockNum = 10) => {
   if (Array.isArray(found?.variants) && found.variants.length > 0) {
     return found.variants
       .map((v) => {
         if (!v) return null;
         if (typeof v === "string") {
-          return { label: v.trim(), priceDelta: "0" };
+          return {
+            label: v.trim(),
+            priceDelta: "0",
+            stock: String(baseStockNum),
+          };
         }
         const label = String(v.label || v.name || "").trim();
         const delta =
@@ -74,11 +90,23 @@ const extractInitialVariants = (found, basePriceNum = 0) => {
             : v.price !== undefined && v.price !== ""
             ? (Number(v.price) || 0) - basePriceNum
             : 0;
-        return { label, priceDelta: String(delta) };
+        const vStock =
+          v.stock !== undefined &&
+          v.stock !== null &&
+          String(v.stock).trim() !== ""
+            ? parseStrictInt(v.stock, baseStockNum)
+            : v.inStock === false
+            ? 0
+            : baseStockNum;
+        return {
+          label,
+          priceDelta: String(delta),
+          stock: String(vStock),
+        };
       })
       .filter((v) => v && v.label);
   }
-  return [createEmptyVariant()];
+  return [createEmptyVariant(String(baseStockNum))];
 };
 
 const normalizeColorImages = (rawColorImages) => {
@@ -94,6 +122,7 @@ const normalizeColorImages = (rawColorImages) => {
 
 const mapProductToFormState = (found) => {
   const existingPrice = Number(found.price ?? found.sellingPrice ?? 0) || 0;
+  const existingStock = parseStrictInt(found.stock, 10);
   const colorsList = Array.isArray(found.colors)
     ? found.colors.map((c) => String(c).trim()).filter(Boolean)
     : found.color || found.variant
@@ -106,7 +135,7 @@ const mapProductToFormState = (found) => {
     category: found.category || "Smartphones",
     price: String(found.price ?? found.sellingPrice ?? ""),
     mrp: String(found.mrp ?? found.originalPrice ?? ""),
-    stock: String(found.stock ?? "10"),
+    stock: String(existingStock),
     badge: found.badge || "HOT DEAL",
     color: found.color || colorsList[0] || "",
     colorsText: colorsList.join(", "),
@@ -121,7 +150,7 @@ const mapProductToFormState = (found) => {
       : Array.isArray(found.features)
       ? found.features.join("\n")
       : "",
-    variants: extractInitialVariants(found, existingPrice),
+    variants: extractInitialVariants(found, existingPrice, existingStock),
     images: extractInitialImages(found),
   };
 };
@@ -205,7 +234,7 @@ const AddProduct = () => {
       ? mapProductToFormState(initialEditProduct)
       : {
           ...initialFormState,
-          variants: [createEmptyVariant()],
+          variants: [createEmptyVariant("10")],
           images: [...emptyImages],
         }
   );
@@ -219,7 +248,7 @@ const AddProduct = () => {
       setLoadingProduct(false);
       setFormData({
         ...initialFormState,
-        variants: [createEmptyVariant()],
+        variants: [createEmptyVariant("10")],
         images: [...emptyImages],
       });
       return () => {
@@ -358,14 +387,17 @@ const AddProduct = () => {
   const handleAddVariantRow = () => {
     setFormData((prev) => ({
       ...prev,
-      variants: [...prev.variants, createEmptyVariant()],
+      variants: [...prev.variants, createEmptyVariant(prev.stock || "10")],
     }));
   };
 
   const handleRemoveVariantRow = (idx) => {
     setFormData((prev) => {
       if (prev.variants.length <= 1) {
-        return { ...prev, variants: [createEmptyVariant()] };
+        return {
+          ...prev,
+          variants: [createEmptyVariant(prev.stock || "10")],
+        };
       }
       return {
         ...prev,
@@ -421,7 +453,7 @@ const AddProduct = () => {
     const activeGallery = trimmedImages.filter(Boolean);
     const priceNum = Math.max(0, Number(formData.price) || 0);
     const mrpNum = Math.max(priceNum, Number(formData.mrp) || priceNum);
-    const stockNum = Math.max(0, Number(formData.stock) || 0);
+    const stockNum = parseStrictInt(formData.stock, 0);
 
     const parsedColors = liveColorList;
     const primaryColor = parsedColors[0] || formData.color.trim() || "Standard";
@@ -437,11 +469,23 @@ const AddProduct = () => {
     });
 
     const parsedVariants = formData.variants
-      .map((v) => ({
-        label: String(v.label || "").trim(),
-        priceDelta: Number(v.priceDelta) || 0,
-      }))
-      .filter((v) => v.label);
+      .map((v) => {
+        const label = String(v.label || "").trim();
+        if (!label) return null;
+        const vStock =
+          v.stock !== undefined &&
+          v.stock !== null &&
+          String(v.stock).trim() !== ""
+            ? parseStrictInt(v.stock, stockNum)
+            : stockNum;
+        return {
+          label,
+          priceDelta: Number(v.priceDelta) || 0,
+          stock: vStock,
+          inStock: vStock > 0,
+        };
+      })
+      .filter(Boolean);
 
     const highlights = formData.highlightsText
       .split(/\n+/)
@@ -465,7 +509,7 @@ const AddProduct = () => {
                         : `-₹${Math.abs(v.priceDelta)}`
                     })`
                   : ""
-              }`
+              } [Stock: ${v.stock}]`
           )
           .join(" | "),
       }),
@@ -587,7 +631,7 @@ const AddProduct = () => {
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
             {isEditMode
-              ? "Product details, pricing, colour-wise images, variants, 6 gallery images, aur specifications update karein"
+              ? "Product details, stock, pricing, colour-wise images, variants, 6 gallery images, aur specifications update karein"
               : "ZD Mobile & Accessories catalog mein naya product add karein (3 images required, 3 optional)"}
           </p>
         </div>
@@ -613,7 +657,7 @@ const AddProduct = () => {
                   1. Basic Information &amp; Pricing
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Title, brand, category, badge aur pricing details
+                  Title, brand, category, badge, stock aur pricing details
                 </p>
               </div>
               <span className="text-[11px] font-bold text-orange-600 bg-orange-50 px-2.5 py-1 rounded-full">
@@ -724,6 +768,7 @@ const AddProduct = () => {
                   type="number"
                   name="stock"
                   min="0"
+                  step="1"
                   value={formData.stock}
                   onChange={handleChange}
                   placeholder="10"
@@ -964,7 +1009,7 @@ const AddProduct = () => {
                     Variants (RAM &amp; Storage / Size / Strap / Edition)
                   </p>
                   <p className="text-[11px] text-gray-500">
-                    Price Adjustment mein base price se kam/zyada ka difference likhein (e.g. 0, -5000, 10000)
+                    Price Adjustment (e.g. 0, -5000, 10000) aur variant stock set karein
                   </p>
                 </div>
                 <button
@@ -983,7 +1028,7 @@ const AddProduct = () => {
                     key={idx}
                     className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center bg-white p-2.5 rounded-xl border border-gray-200"
                   >
-                    <div className="sm:col-span-7">
+                    <div className="sm:col-span-6">
                       <input
                         type="text"
                         value={variant.label}
@@ -994,14 +1039,27 @@ const AddProduct = () => {
                         className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                       />
                     </div>
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-3">
                       <input
                         type="number"
                         value={variant.priceDelta}
                         onChange={(e) =>
                           handleVariantChange(idx, "priceDelta", e.target.value)
                         }
-                        placeholder="Price +/- (e.g. 0 or 10000)"
+                        placeholder="Price +/- (e.g. 0)"
+                        className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs sm:text-sm font-semibold tabular-nums text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={variant.stock}
+                        onChange={(e) =>
+                          handleVariantChange(idx, "stock", e.target.value)
+                        }
+                        placeholder="Stock"
                         className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs sm:text-sm font-semibold tabular-nums text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                       />
                     </div>

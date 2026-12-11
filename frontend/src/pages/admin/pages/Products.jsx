@@ -18,6 +18,7 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Minus,
 } from "lucide-react";
 import api from "../../../api/axios";
 
@@ -138,6 +139,7 @@ const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 0) => {
           label: cleanLabel,
           priceDelta: 0,
           mrp: baseMrp,
+          stock: stockVal,
           inStock: stockVal > 0,
         };
       }
@@ -158,20 +160,26 @@ const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 0) => {
           ? Math.max(0, baseMrp + delta)
           : 0;
 
-      const vStock =
-        v.stock !== undefined && v.stock !== ""
-          ? parseStrictNumber(v.stock, 0)
-          : v.inStock !== undefined
-          ? Boolean(v.inStock)
-            ? stockVal
-            : 0
-          : stockVal;
+      const hasExplicitStock =
+        v.stock !== undefined &&
+        v.stock !== null &&
+        String(v.stock).trim() !== "";
+      const rawVStock = hasExplicitStock
+        ? Math.max(0, Math.floor(parseStrictNumber(v.stock, 0)))
+        : v.inStock !== undefined
+        ? Boolean(v.inStock)
+          ? stockVal
+          : 0
+        : stockVal;
+
+      const cappedStock = Math.min(stockVal, rawVStock);
 
       return {
         label,
         priceDelta: delta,
         mrp: vMrp,
-        inStock: vStock > 0,
+        stock: cappedStock,
+        inStock: cappedStock > 0,
       };
     })
     .filter(Boolean);
@@ -261,7 +269,9 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
             0,
             priceVal + parseStrictNumber(v.priceDelta, 0)
           );
-          return `${v.label} (₹${vPrice.toLocaleString("en-IN")})`;
+          return `${v.label} (₹${vPrice.toLocaleString("en-IN")} • Stock: ${
+            v.stock
+          })`;
         })
         .join(" | ")
     );
@@ -281,13 +291,10 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
       )}%)`
     );
   }
-  if (
-    item?.stock !== undefined &&
-    item?.stock !== null &&
-    String(item.stock).trim() !== ""
-  ) {
-    pushRow("Stock Quantity", `${stockVal} units`);
-  }
+  pushRow(
+    "Stock Quantity",
+    stockVal <= 0 ? "0 units (Out of Stock)" : `${stockVal} units`
+  );
   pushRow("Badge / Tag", item?.badge);
   pushRow("Warranty", item?.warranty);
   pushRow("In The Box", item?.inTheBox);
@@ -355,9 +362,11 @@ const Products = () => {
   const [products, setProducts] = useState(initialCached);
   const [loading, setLoading] = useState(initialCached.length === 0);
   const [deletingId, setDeletingId] = useState("");
+  const [updatingStockId, setUpdatingStockId] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [productCategoryFilter, setProductCategoryFilter] = useState("All");
+  const [stockFilter, setStockFilter] = useState("All");
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [modalSelectedColor, setModalSelectedColor] = useState("");
@@ -436,6 +445,65 @@ const Products = () => {
     setActiveImageIdx(0);
   };
 
+  const handleAdjustStock = async (item, itemId, delta) => {
+    if (!itemId || updatingStockId) return;
+    const currentStock = Math.max(
+      0,
+      Math.floor(parseStrictNumber(item?.stock, 0))
+    );
+    const nextStock = Math.max(0, currentStock + delta);
+    if (nextStock === currentStock) return;
+
+    setUpdatingStockId(itemId);
+    setErrorMsg("");
+
+    try {
+      const { data } = await api.put(
+        `/admin/products/${encodeURIComponent(itemId)}`,
+        { stock: nextStock }
+      );
+      const updatedServerProduct =
+        data?.product && typeof data.product === "object" ? data.product : null;
+
+      setProducts((prev) => {
+        const next = prev.map((prod, idx) => {
+          if (getProductId(prod, idx) !== itemId) return prod;
+          return updatedServerProduct
+            ? { ...prod, ...updatedServerProduct, stock: updatedServerProduct.stock ?? nextStock }
+            : { ...prod, stock: nextStock };
+        });
+        writeCachedProducts(next);
+        return next;
+      });
+
+      setSelectedProduct((prev) => {
+        if (!prev || prev._resolvedId !== itemId) return prev;
+        const resolvedNextStock =
+          updatedServerProduct?.stock !== undefined
+            ? Math.max(0, Math.floor(parseStrictNumber(updatedServerProduct.stock, nextStock)))
+            : nextStock;
+        return {
+          ...prev,
+          ...(updatedServerProduct || {}),
+          stock: resolvedNextStock,
+        };
+      });
+
+      notify(
+        nextStock === 0
+          ? "Stock 0 ho gaya (Out of Stock)."
+          : `Stock update hokar ${nextStock} ho gaya.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err?.response?.data?.message ||
+          "Stock update nahi ho paya. Kripya dobara try karein."
+      );
+    } finally {
+      setUpdatingStockId("");
+    }
+  };
+
   const handleDelete = async (itemId) => {
     if (!itemId || deletingId) return;
     setDeletingId(itemId);
@@ -478,6 +546,17 @@ const Products = () => {
         productCategoryFilter === "All" ||
         item.category === productCategoryFilter;
       if (!matchesCat) return false;
+
+      const stockVal = Math.max(
+        0,
+        Math.floor(parseStrictNumber(item?.stock, 0))
+      );
+      if (stockFilter === "OutOfStock" && stockVal > 0) return false;
+      if (stockFilter === "LowStock" && (stockVal <= 0 || stockVal > 3)) {
+        return false;
+      }
+      if (stockFilter === "InStock" && stockVal <= 0) return false;
+
       if (!q) return true;
 
       const resolvedId = getProductId(item, idx).toLowerCase();
@@ -496,7 +575,7 @@ const Products = () => {
         category.includes(q)
       );
     });
-  }, [products, productCategoryFilter, productSearch]);
+  }, [products, productCategoryFilter, stockFilter, productSearch]);
 
   const totalPages = Math.max(
     1,
@@ -530,7 +609,7 @@ const Products = () => {
     ? getProductMrp(selectedProduct, baseSelectedPrice)
     : 0;
   const selectedStock = selectedProduct
-    ? Math.max(0, parseStrictNumber(selectedProduct.stock, 0))
+    ? Math.max(0, Math.floor(parseStrictNumber(selectedProduct.stock, 0)))
     : 0;
 
   const modalVariants = useMemo(
@@ -547,6 +626,16 @@ const Products = () => {
   );
 
   const activeVariant = modalVariants[modalSelectedVariantIdx] || null;
+  const availableModalStock = activeVariant
+    ? Math.max(
+        0,
+        Math.min(
+          selectedStock,
+          Math.floor(parseStrictNumber(activeVariant.stock, selectedStock))
+        )
+      )
+    : selectedStock;
+
   const selectedPrice = Math.max(
     0,
     baseSelectedPrice + parseStrictNumber(activeVariant?.priceDelta, 0)
@@ -593,10 +682,15 @@ const Products = () => {
             selectedProduct._resolvedId,
             selectedPrice,
             selectedMrp,
-            selectedStock
+            availableModalStock
           )
         : [],
-    [selectedProduct, selectedPrice, selectedMrp, selectedStock]
+    [
+      selectedProduct,
+      selectedPrice,
+      selectedMrp,
+      availableModalStock,
+    ]
   );
 
   const hasRating =
@@ -667,7 +761,7 @@ const Products = () => {
             Products Management
           </h1>
           <p className="text-xs sm:text-sm text-gray-500">
-            Inventory dekhein, naya product add karein, ya edit/delete karein
+            Inventory dekhein, stock adjust karein, naya product add karein, ya edit/delete karein
           </p>
         </div>
 
@@ -739,6 +833,19 @@ const Products = () => {
             <option value="Earbuds & Audio">Earbuds &amp; Audio</option>
             <option value="Smartwatches">Smartwatches</option>
           </select>
+          <select
+            value={stockFilter}
+            onChange={(e) => {
+              setStockFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="border border-gray-300 rounded-lg px-3 py-2 text-xs sm:text-sm bg-white outline-none focus:ring-2 focus:ring-orange-500"
+          >
+            <option value="All">All Stock</option>
+            <option value="InStock">In Stock</option>
+            <option value="LowStock">Low Stock (&le; 3)</option>
+            <option value="OutOfStock">Out of Stock (0)</option>
+          </select>
         </div>
 
         <div className="divide-y divide-gray-100">
@@ -752,7 +859,10 @@ const Products = () => {
             paginatedProducts.map((item, idx) => {
               const actualIdx = (currentPage - 1) * PRODUCTS_PER_PAGE + idx;
               const itemId = getProductId(item, actualIdx);
-              const stockVal = Math.max(0, parseStrictNumber(item.stock, 0));
+              const stockVal = Math.max(
+                0,
+                Math.floor(parseStrictNumber(item.stock, 0))
+              );
               const priceVal = getProductPrice(item);
               const titleText = item.title || item.name || "Untitled Product";
               const thumbSrc =
@@ -760,6 +870,7 @@ const Products = () => {
                 (Array.isArray(item.images) ? item.images[0] : "") ||
                 "";
               const isDeletingThis = deletingId === itemId;
+              const isUpdatingStockThis = updatingStockId === itemId;
 
               return (
                 <div
@@ -791,12 +902,16 @@ const Products = () => {
                         &bull;{" "}
                         <span
                           className={
-                            stockVal <= 3
+                            stockVal === 0
+                              ? "text-red-600 font-bold"
+                              : stockVal <= 3
                               ? "text-amber-600 font-bold"
-                              : "text-gray-600"
+                              : "text-emerald-700 font-semibold"
                           }
                         >
-                          Stock: {stockVal}
+                          {stockVal === 0
+                            ? "Out of Stock (0)"
+                            : `Stock: ${stockVal}`}
                         </span>
                       </p>
                     </div>
@@ -806,6 +921,32 @@ const Products = () => {
                     onClick={(e) => e.stopPropagation()}
                     className="flex items-center gap-1.5 shrink-0"
                   >
+                    <div className="inline-flex items-center border border-gray-200 rounded-lg bg-gray-50 mr-1">
+                      <button
+                        type="button"
+                        disabled={isUpdatingStockThis || stockVal <= 0}
+                        onClick={() => handleAdjustStock(item, itemId, -1)}
+                        className="p-1.5 text-gray-700 hover:bg-gray-200/70 disabled:opacity-40 disabled:cursor-not-allowed rounded-l-lg cursor-pointer"
+                        aria-label="Decrease stock by 1"
+                        title="Decrease stock (-1)"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-2 text-xs font-extrabold text-gray-900 tabular-nums">
+                        {stockVal}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isUpdatingStockThis}
+                        onClick={() => handleAdjustStock(item, itemId, 1)}
+                        className="p-1.5 text-gray-700 hover:bg-gray-200/70 disabled:opacity-40 disabled:cursor-not-allowed rounded-r-lg cursor-pointer"
+                        aria-label="Increase stock by 1"
+                        title="Increase stock (+1)"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => openDetailModal(item, itemId)}
@@ -1097,6 +1238,15 @@ const Products = () => {
                                 v.mrp && parseStrictNumber(v.mrp, 0) > vPrice
                                   ? parseStrictNumber(v.mrp, 0)
                                   : 0;
+                              const vStock = Math.max(
+                                0,
+                                Math.min(
+                                  selectedStock,
+                                  Math.floor(
+                                    parseStrictNumber(v.stock, selectedStock)
+                                  )
+                                )
+                              );
                               return (
                                 <button
                                   key={`${v.label}_${idx}`}
@@ -1127,12 +1277,14 @@ const Products = () => {
 
                                   <span
                                     className={`text-xs font-semibold leading-tight ${
-                                      v.inStock
+                                      vStock > 0
                                         ? "text-emerald-700"
                                         : "text-red-600"
                                     }`}
                                   >
-                                    {v.inStock ? "In stock" : "Out of stock"}
+                                    {vStock > 0
+                                      ? `In stock (${vStock})`
+                                      : "Out of stock"}
                                   </span>
                                 </button>
                               );
@@ -1171,22 +1323,63 @@ const Products = () => {
                       </strong>
                     </p>
 
-                    <div className="pt-1">
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
                       <span
                         className={`text-sm font-extrabold ${
-                          selectedStock === 0
+                          availableModalStock === 0
                             ? "text-red-600"
-                            : selectedStock <= 3
+                            : availableModalStock <= 3
                             ? "text-amber-600"
                             : "text-emerald-700"
                         }`}
                       >
-                        {selectedStock === 0
+                        {availableModalStock === 0
                           ? "Out of Stock"
-                          : selectedStock <= 3
-                          ? `Only ${selectedStock} left in stock`
-                          : `In Stock (${selectedStock} units)`}
+                          : availableModalStock <= 3
+                          ? `Only ${availableModalStock} left in stock`
+                          : `In Stock (${availableModalStock} units)`}
                       </span>
+
+                      <div className="inline-flex items-center border border-gray-300 rounded-lg bg-white">
+                        <button
+                          type="button"
+                          disabled={
+                            updatingStockId === selectedProduct._resolvedId ||
+                            selectedStock <= 0
+                          }
+                          onClick={() =>
+                            handleAdjustStock(
+                              selectedProduct,
+                              selectedProduct._resolvedId,
+                              -1
+                            )
+                          }
+                          className="p-1.5 text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed rounded-l-lg cursor-pointer"
+                          aria-label="Decrease modal stock by 1"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="px-2.5 text-xs font-extrabold text-gray-900 tabular-nums">
+                          {selectedStock}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={
+                            updatingStockId === selectedProduct._resolvedId
+                          }
+                          onClick={() =>
+                            handleAdjustStock(
+                              selectedProduct,
+                              selectedProduct._resolvedId,
+                              1
+                            )
+                          }
+                          className="p-1.5 text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed rounded-r-lg cursor-pointer"
+                          aria-label="Increase modal stock by 1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
 

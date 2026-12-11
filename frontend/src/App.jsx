@@ -48,6 +48,45 @@ const getCartLineKey = (item) => {
   return `${id}__${variant}__${price}`;
 };
 
+const getItemMaxStock = (item) => {
+  if (!item || item.stock === undefined || item.stock === null) return null;
+  if (String(item.stock).trim() === "") return null;
+
+  const num = Number(item.stock);
+  if (!Number.isFinite(num) || num < 0) return null;
+
+  let limit = Math.floor(num);
+  const variantLabel = String(
+    item?.variant || item?.selectedVariant || item?.storage || ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (variantLabel && Array.isArray(item?.variants)) {
+    const matchedVariant = item.variants.find(
+      (v) =>
+        v &&
+        typeof v === "object" &&
+        String(v.label || v.name || "")
+          .trim()
+          .toLowerCase() === variantLabel
+    );
+    if (
+      matchedVariant &&
+      matchedVariant.stock !== undefined &&
+      matchedVariant.stock !== null &&
+      String(matchedVariant.stock).trim() !== ""
+    ) {
+      const vNum = Number(matchedVariant.stock);
+      if (Number.isFinite(vNum) && vNum >= 0) {
+        limit = Math.min(limit, Math.floor(vNum));
+      }
+    }
+  }
+
+  return limit;
+};
+
 const SessionLoadingScreen = () => (
   <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
     <p className="text-xs sm:text-sm font-bold text-gray-600">
@@ -171,17 +210,35 @@ const AppContent = () => {
   const handleAddToCart = (product, qty = 1) => {
     const addQty = Math.max(1, Number(qty) || 1);
     const lineKey = getCartLineKey(product);
+    const maxStock = getItemMaxStock(product);
+
+    if (maxStock !== null && maxStock <= 0) {
+      return;
+    }
 
     setCart((prev) => {
       const exists = prev.some((item) => getCartLineKey(item) === lineKey);
       if (exists) {
-        return prev.map((item) =>
-          getCartLineKey(item) === lineKey
-            ? { ...item, _lineKey: lineKey, qty: Number(item.qty || 1) + addQty }
-            : item
-        );
+        return prev.map((item) => {
+          if (getCartLineKey(item) !== lineKey) return item;
+          const itemMax = getItemMaxStock(item) ?? maxStock;
+          const combinedQty = Number(item.qty || 1) + addQty;
+          const cappedQty =
+            itemMax !== null ? Math.min(itemMax, combinedQty) : combinedQty;
+          return {
+            ...item,
+            stock: itemMax !== null ? itemMax : item.stock,
+            _lineKey: lineKey,
+            qty: cappedQty,
+          };
+        });
       }
-      return [...prev, { ...product, _lineKey: lineKey, qty: addQty }];
+      const initialQty =
+        maxStock !== null ? Math.min(maxStock, addQty) : addQty;
+      return [
+        ...prev,
+        { ...product, _lineKey: lineKey, qty: Math.max(1, initialQty) },
+      ];
     });
   };
 
@@ -195,11 +252,17 @@ const AppContent = () => {
       return;
     }
     setCart((prev) =>
-      prev.map((item) =>
-        getCartLineKey(item) === targetKey || item._id === targetKey
-          ? { ...item, qty: nextQty }
-          : item
-      )
+      prev.map((item) => {
+        if (getCartLineKey(item) !== targetKey && item._id !== targetKey) {
+          return item;
+        }
+        const maxStock = getItemMaxStock(item);
+        const safeQty =
+          maxStock !== null && maxStock > 0
+            ? Math.min(maxStock, Math.max(1, nextQty))
+            : Math.max(1, nextQty);
+        return { ...item, qty: safeQty };
+      })
     );
   };
 

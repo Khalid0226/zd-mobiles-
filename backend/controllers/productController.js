@@ -1,6 +1,14 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 
+const toNonNegInt = (val, fallback = 0) => {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(val);
+  return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
+};
+
 const normalizeColorImagesObject = (rawMap) => {
   if (!rawMap) return {};
   if (rawMap instanceof Map) {
@@ -27,7 +35,7 @@ const buildProductPayload = (body = {}) => {
 
   const priceNum = Math.max(0, Number(body.price) || 0);
   const mrpNum = Math.max(priceNum, Number(body.mrp) || priceNum);
-  const stockNum = Math.max(0, Number(body.stock) || 0);
+  const stockNum = toNonNegInt(body.stock, 0);
 
   const colorsList = Array.isArray(body.colors)
     ? Array.from(
@@ -39,11 +47,36 @@ const buildProductPayload = (body = {}) => {
 
   const variantsList = Array.isArray(body.variants)
     ? body.variants
-        .map((v) => ({
-          label: String(v?.label || v?.name || "").trim(),
-          priceDelta: Number(v?.priceDelta) || 0,
-        }))
-        .filter((v) => v.label)
+        .map((v) => {
+          if (!v) return null;
+          if (typeof v === "string") {
+            const label = v.trim();
+            if (!label) return null;
+            return {
+              label,
+              priceDelta: 0,
+              stock: stockNum,
+              inStock: stockNum > 0,
+            };
+          }
+          const label = String(v?.label || v?.name || "").trim();
+          if (!label) return null;
+          const vStock =
+            v?.stock !== undefined &&
+            v?.stock !== null &&
+            String(v.stock).trim() !== ""
+              ? toNonNegInt(v.stock, stockNum)
+              : v?.inStock === false
+              ? 0
+              : stockNum;
+          return {
+            label,
+            priceDelta: Number(v?.priceDelta) || 0,
+            stock: vStock,
+            inStock: vStock > 0,
+          };
+        })
+        .filter(Boolean)
     : [];
 
   const highlightsList = Array.isArray(body.highlights)
@@ -161,7 +194,11 @@ export const createProduct = async (req, res) => {
   try {
     const payload = buildProductPayload(req.body);
 
-    if (!payload.title || req.body?.price === undefined || req.body?.price === "") {
+    if (
+      !payload.title ||
+      req.body?.price === undefined ||
+      req.body?.price === ""
+    ) {
       return res.status(400).json({
         ok: false,
         message: "Product Title aur Price zaroori hai.",
@@ -202,7 +239,11 @@ export const updateProduct = async (req, res) => {
 
     const payload = buildProductPayload(req.body);
 
-    if (!payload.title || req.body?.price === undefined || req.body?.price === "") {
+    if (
+      !payload.title ||
+      req.body?.price === undefined ||
+      req.body?.price === ""
+    ) {
       return res.status(400).json({
         ok: false,
         message: "Product Title aur Price zaroori hai.",
