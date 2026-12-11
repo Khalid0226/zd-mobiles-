@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   Trash2,
   Plus,
@@ -20,6 +20,8 @@ import {
   Building2,
   Receipt,
   MapPin,
+  LogIn,
+  X,
 } from "lucide-react";
 import api from "../api/axios";
 import { mockProducts } from "../data/mockProducts";
@@ -143,6 +145,23 @@ const getItemMrp = (item) => {
   return mrp > price ? mrp : price;
 };
 
+const getItemVariantLabel = (item) => {
+  const parts = [
+    item?.variant || item?.storage || item?.ram || item?.selectedVariant,
+    item?.color || item?.colour || item?.selectedColor,
+  ]
+    .map((v) => (typeof v === "string" ? v.trim() : ""))
+    .filter(Boolean);
+  return parts.join(" • ");
+};
+
+const getCartLineKey = (item, idx = 0) => {
+  const baseId = String(item?.lineKey || item?.productId || item?._id || `item_${idx}`);
+  const variant = getItemVariantLabel(item).toLowerCase();
+  const price = getItemPrice(item);
+  return `${baseId}__${variant}__${price}`;
+};
+
 const readCachedCatalog = () => {
   try {
     const raw = sessionStorage.getItem(CART_ADDONS_CACHE_KEY);
@@ -258,6 +277,45 @@ const getAllIndiaDeliveryEstimate = (rawPincode = "", subtotal = 0) => {
   };
 };
 
+const isUserLoggedIn = (u) => {
+  if (!u || typeof u !== "object") return false;
+  return Boolean(u._id || u.id || u.email || u.phone || u.name);
+};
+
+const readStoredUser = () => {
+  try {
+    const keys = ["user", "zd_user", "authUser", "currentUser"];
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const candidate = parsed?.user || parsed;
+      if (isUserLoggedIn(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+};
+
+const resolveSessionUser = async () => {
+  const endpoints = ["/auth/me", "/me", "/users/me"];
+  for (const url of endpoints) {
+    try {
+      const { data } = await api.get(url);
+      const candidate = data?.user || data?.data || data;
+      if (isUserLoggedIn(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Try next endpoint
+    }
+  }
+  return null;
+};
+
 const Cart = ({
   cart = [],
   user = null,
@@ -267,6 +325,8 @@ const Cart = ({
   onAddToCart,
   onPlaceOrder,
 }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [fulfillmentMode, setFulfillmentMode] = useState("pickup");
   const [pickupBranch, setPickupBranch] = useState(PICKUP_BRANCHES[0].id);
   const [pickupSlot, setPickupSlot] = useState("Within 1 Hour (Express)");
@@ -285,26 +345,52 @@ const Cart = ({
   const [catalogProducts, setCatalogProducts] = useState(
     () => readCachedCatalog() || mockProducts
   );
+  const [sessionUser, setSessionUser] = useState(() => readStoredUser());
   const [addedId, setAddedId] = useState(null);
   const [orderSuccess, setOrderSuccess] = useState(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [showLoginModal, setShowLoginModal] = useState(false);
+
+  const effectiveUser = isUserLoggedIn(user) ? user : sessionUser;
+  const loggedIn = isUserLoggedIn(effectiveUser);
 
   useEffect(() => {
-    if (!user) return;
-    setCustomerName((prev) => prev || user.name || "");
-    setCustomerPhone((prev) => prev || user.phone || "");
-    setCustomerEmail((prev) => prev || user.email || "");
+    if (!loggedIn || !effectiveUser) return;
+    setCustomerName((prev) => prev || effectiveUser.name || "");
+    setCustomerPhone((prev) => prev || effectiveUser.phone || "");
+    setCustomerEmail((prev) => prev || effectiveUser.email || "");
     setPincode((prev) => {
       if (prev && prev !== DEFAULT_PINCODE) return prev;
-      return String(user.pincode || DEFAULT_PINCODE)
+      return String(effectiveUser.pincode || DEFAULT_PINCODE)
         .replace(/\D/g, "")
         .slice(0, 6);
     });
     setAddress((prev) => {
       if (prev) return prev;
-      return typeof user.address === "string" ? user.address : "";
+      return typeof effectiveUser.address === "string"
+        ? effectiveUser.address
+        : "";
     });
+  }, [loggedIn, effectiveUser]);
+
+  useEffect(() => {
+    let active = true;
+    const syncSession = async () => {
+      if (isUserLoggedIn(user)) return;
+      const stored = readStoredUser();
+      if (active && stored) {
+        setSessionUser(stored);
+      }
+      const fetched = await resolveSessionUser();
+      if (active && fetched) {
+        setSessionUser(fetched);
+      }
+    };
+    syncSession();
+    return () => {
+      active = false;
+    };
   }, [user]);
 
   useEffect(() => {
@@ -330,18 +416,47 @@ const Cart = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!showLoginModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [showLoginModal]);
+
   const selectedBranchObj =
     PICKUP_BRANCHES.find((b) => b.id === pickupBranch) || PICKUP_BRANCHES[0];
 
-  const totalItems = cart.reduce((sum, item) => sum + Number(item.qty || 1), 0);
-  const subtotal = cart.reduce(
-    (sum, item) => sum + getItemPrice(item) * Number(item.qty || 1),
-    0
+  const cartLines = useMemo(
+    () =>
+      (Array.isArray(cart) ? cart : []).map((item, idx) => {
+        const qty = Math.max(1, Number(item?.qty || 1));
+        const unitPrice = getItemPrice(item);
+        const unitMrp = getItemMrp(item);
+        const variantLabel = getItemVariantLabel(item);
+        const lineKey = getCartLineKey(item, idx);
+        const itemId = item?._id || item?.productId || lineKey;
+        const actionId = item?.lineKey || item?._id || item?.productId || lineKey;
+        return {
+          ...item,
+          _lineKey: lineKey,
+          _itemId: itemId,
+          _actionId: actionId,
+          _variantLabel: variantLabel,
+          _qty: qty,
+          _unitPrice: unitPrice,
+          _unitMrp: unitMrp,
+          _lineTotal: unitPrice * qty,
+          _lineMrpTotal: unitMrp * qty,
+        };
+      }),
+    [cart]
   );
-  const mrpTotal = cart.reduce(
-    (sum, item) => sum + getItemMrp(item) * Number(item.qty || 1),
-    0
-  );
+
+  const totalItems = cartLines.reduce((sum, line) => sum + line._qty, 0);
+  const subtotal = cartLines.reduce((sum, line) => sum + line._lineTotal, 0);
+  const mrpTotal = cartLines.reduce((sum, line) => sum + line._lineMrpTotal, 0);
 
   const deliveryEstimate = getAllIndiaDeliveryEstimate(pincode, subtotal);
   const itemDiscount = Math.max(0, mrpTotal - subtotal);
@@ -361,10 +476,15 @@ const Cart = ({
   const quickAddons = useMemo(
     () =>
       catalogProducts
-        .filter((p) => !cart.some((c) => c._id === p._id))
+        .filter((p) => !cartLines.some((c) => c._itemId === p._id))
         .slice(0, 4),
-    [catalogProducts, cart]
+    [catalogProducts, cartLines]
   );
+
+  const goToLogin = () => {
+    setShowLoginModal(false);
+    navigate("/login", { state: { from: location.pathname || "/cart" } });
+  };
 
   const applyCoupon = (codeOverride) => {
     const code = (codeOverride || couponInput).trim().toUpperCase();
@@ -396,21 +516,39 @@ const Cart = ({
     setTimeout(() => setAddedId(null), 1500);
   };
 
-  const handleSaveLater = (item) => {
+  const handleSaveLater = (line) => {
+    const key = line._lineKey;
     setSavedItems((prev) =>
-      prev.some((s) => s._id === item._id) ? prev : [item, ...prev]
+      prev.some((s, i) => getCartLineKey(s, i) === key) ? prev : [line, ...prev]
     );
-    onRemoveItem && onRemoveItem(item._id);
+    onRemoveItem && onRemoveItem(line._actionId);
   };
 
-  const handleMoveToCart = (item) => {
-    setSavedItems((prev) => prev.filter((s) => s._id !== item._id));
-    onAddToCart && onAddToCart(item, 1);
+  const handleMoveToCart = (savedItem, idx) => {
+    const key = getCartLineKey(savedItem, idx);
+    setSavedItems((prev) => prev.filter((s, i) => getCartLineKey(s, i) !== key));
+    onAddToCart && onAddToCart(savedItem, Math.max(1, Number(savedItem?.qty || 1)));
   };
 
   const handleCheckout = async (e) => {
     e.preventDefault();
     setErrorMsg("");
+
+    let activeUser = effectiveUser;
+    if (!activeUser) {
+      activeUser = await resolveSessionUser();
+      if (activeUser) {
+        setSessionUser(activeUser);
+      }
+    }
+
+    if (!activeUser) {
+      setErrorMsg(
+        "Order place karne se pehle kripya apne account mein login karein."
+      );
+      setShowLoginModal(true);
+      return;
+    }
 
     if (!customerName.trim() || !customerPhone.trim()) {
       setErrorMsg("Naam aur mobile number zaroori hai.");
@@ -430,15 +568,17 @@ const Cart = ({
     const baseOrderPayload = {
       id: "ZD-" + Math.floor(100000 + Math.random() * 900000),
       createdAt: new Date().toLocaleString("en-IN"),
-      items: cart.map((item) => ({
-        productId: item._id,
-        _id: item._id,
-        title: item.title || item.name || "Store Item",
-        brand: item.brand || "ZD Mobile",
-        image: item.image || "",
-        qty: Math.max(1, Number(item.qty || 1)),
-        price: getItemPrice(item),
-        mrp: getItemMrp(item),
+      items: cartLines.map((line) => ({
+        productId: line._itemId,
+        _id: line._itemId,
+        title: line.title || line.name || "Store Item",
+        brand: line.brand || "ZD Mobile",
+        variant: line._variantLabel || undefined,
+        image: line.image || "",
+        qty: line._qty,
+        price: line._unitPrice,
+        mrp: line._unitMrp,
+        lineTotal: line._lineTotal,
       })),
       totalItems,
       fulfillmentMode,
@@ -482,31 +622,42 @@ const Cart = ({
     };
 
     setSubmittingOrder(true);
-    let finalOrder = baseOrderPayload;
 
     try {
       const { data } = await api.post("/orders", baseOrderPayload);
       const savedBackendOrder = data?.order || data?.data || null;
-      if (savedBackendOrder && typeof savedBackendOrder === "object") {
-        finalOrder = {
-          ...baseOrderPayload,
-          ...savedBackendOrder,
-          id:
-            savedBackendOrder.orderNumber ||
-            savedBackendOrder.id ||
-            savedBackendOrder._id ||
-            baseOrderPayload.id,
-        };
+      const finalOrder =
+        savedBackendOrder && typeof savedBackendOrder === "object"
+          ? {
+              ...baseOrderPayload,
+              ...savedBackendOrder,
+              id:
+                savedBackendOrder.orderNumber ||
+                savedBackendOrder.id ||
+                savedBackendOrder._id ||
+                baseOrderPayload.id,
+            }
+          : baseOrderPayload;
+
+      onPlaceOrder && onPlaceOrder(finalOrder);
+      onClearCart && onClearCart();
+      setOrderSuccess(finalOrder);
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        setSessionUser(null);
+        setErrorMsg(
+          "Session expire ya login nahi hai. Order place karne se pehle login karein."
+        );
+        setShowLoginModal(true);
+      } else {
+        setErrorMsg(
+          err?.response?.data?.message ||
+            "Order place karne mein problem aayi. Dobara try karein."
+        );
       }
-    } catch {
-      // Fallback to local/parent handler if backend orders endpoint isn't live yet
     } finally {
       setSubmittingOrder(false);
     }
-
-    onPlaceOrder && onPlaceOrder(finalOrder);
-    onClearCart && onClearCart();
-    setOrderSuccess(finalOrder);
   };
 
   if (orderSuccess) {
@@ -553,7 +704,7 @@ const Cart = ({
     );
   }
 
-  if (!cart.length) {
+  if (!cartLines.length) {
     return (
       <div className="bg-gray-100 min-h-screen py-14 px-4">
         <div className="max-w-md mx-auto bg-white rounded-xl border border-gray-200 p-8 text-center space-y-4 shadow-sm">
@@ -600,6 +751,22 @@ const Cart = ({
             </div>
           </div>
 
+          {!loggedIn && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-3.5 py-2.5 text-xs">
+              <span>
+                Order place karne ke liye <strong>Login</strong> zaroori hai.
+              </span>
+              <button
+                type="button"
+                onClick={goToLogin}
+                className="inline-flex items-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white font-bold px-3 py-1.5 rounded-lg transition cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Login Now</span>
+              </button>
+            </div>
+          )}
+
           {fulfillmentMode === "delivery" && (
             <div className="space-y-1">
               <p className="text-xs font-semibold text-gray-700">
@@ -629,97 +796,109 @@ const Cart = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column: Items + Quick Add-ons + Saved */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-4">
-            {cart.map((item) => {
-              const qty = Number(item.qty || 1);
-              const unitPrice = getItemPrice(item);
-              const unitMrp = getItemMrp(item);
-
-              return (
-                <div
-                  key={item._id}
-                  className="bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row gap-4 sm:items-center shadow-xs"
+            {cartLines.map((line) => (
+              <div
+                key={line._lineKey}
+                className="bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row gap-4 sm:items-center shadow-xs"
+              >
+                <Link
+                  to={`/product/${line._itemId}`}
+                  className="w-20 h-20 rounded-lg bg-gray-50 border border-gray-100 p-2 shrink-0 flex items-center justify-center self-center sm:self-auto"
                 >
+                  <img
+                    src={line.image}
+                    alt={line.title}
+                    className="w-full h-full object-contain"
+                  />
+                </Link>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-orange-600 uppercase">
+                      {line.brand || "ZD Mobile"}
+                    </span>
+                    {line._variantLabel && (
+                      <span className="text-[11px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-2 py-0.5 rounded-md">
+                        {line._variantLabel}
+                      </span>
+                    )}
+                  </div>
+
                   <Link
-                    to={`/product/${item._id}`}
-                    className="w-20 h-20 rounded-lg bg-gray-50 border border-gray-100 p-2 shrink-0 flex items-center justify-center self-center sm:self-auto"
+                    to={`/product/${line._itemId}`}
+                    className="block text-sm sm:text-base font-extrabold text-gray-900 hover:text-orange-600 truncate mt-0.5"
                   >
-                    <img
-                      src={item.image}
-                      alt={item.title}
-                      className="w-full h-full object-contain"
-                    />
+                    {line.title}
                   </Link>
 
-                  <div className="flex-1 min-w-0">
-                    <span className="text-[11px] font-bold text-orange-600 uppercase">
-                      {item.brand || "ZD Mobile"}
+                  <div className="flex flex-wrap items-baseline gap-2 mt-1">
+                    <span className="text-base font-black text-gray-900 tabular-nums">
+                      ₹{line._unitPrice.toLocaleString("en-IN")}
                     </span>
-                    <Link
-                      to={`/product/${item._id}`}
-                      className="block text-sm sm:text-base font-extrabold text-gray-900 hover:text-orange-600 truncate"
-                    >
-                      {item.title}
-                    </Link>
-
-                    <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-base font-black text-gray-900">
-                        ₹{unitPrice.toLocaleString("en-IN")}
+                    {line._unitMrp > line._unitPrice && (
+                      <span className="text-xs text-gray-400 line-through tabular-nums">
+                        ₹{line._unitMrp.toLocaleString("en-IN")}
                       </span>
-                      {unitMrp > unitPrice && (
-                        <span className="text-xs text-gray-400 line-through">
-                          ₹{unitMrp.toLocaleString("en-IN")}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-2.5 border-t border-gray-100">
-                      <div className="inline-flex items-center border border-gray-300 rounded-lg">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateQty && onUpdateQty(item._id, qty - 1)
-                          }
-                          className="p-1.5 hover:bg-gray-100 cursor-pointer"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="px-3 text-xs font-bold">{qty}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateQty && onUpdateQty(item._id, qty + 1)
-                          }
-                          className="p-1.5 hover:bg-gray-100 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-4 text-xs font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => handleSaveLater(item)}
-                          className="inline-flex items-center gap-1 text-gray-600 hover:text-orange-600 cursor-pointer"
-                        >
-                          <Bookmark className="w-3.5 h-3.5" /> Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveItem && onRemoveItem(item._id)}
-                          className="inline-flex items-center gap-1 text-red-600 hover:underline cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Remove
-                        </button>
-                      </div>
-                    </div>
+                    )}
+                    <span className="text-[11px] text-gray-500">
+                      per unit
+                    </span>
                   </div>
 
-                  <div className="sm:text-right font-black text-gray-900 text-sm sm:text-base">
-                    ₹{(unitPrice * qty).toLocaleString("en-IN")}
+                  <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-2.5 border-t border-gray-100">
+                    <div className="inline-flex items-center border border-gray-300 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateQty && onUpdateQty(line._actionId, line._qty - 1)
+                        }
+                        className="p-1.5 hover:bg-gray-100 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-3 text-xs font-bold tabular-nums">
+                        {line._qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateQty && onUpdateQty(line._actionId, line._qty + 1)
+                        }
+                        className="p-1.5 hover:bg-gray-100 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-4 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveLater(line)}
+                        className="inline-flex items-center gap-1 text-gray-600 hover:text-orange-600 cursor-pointer"
+                      >
+                        <Bookmark className="w-3.5 h-3.5" /> Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem && onRemoveItem(line._actionId)}
+                        className="inline-flex items-center gap-1 text-red-600 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Remove
+                      </button>
+                    </div>
                   </div>
                 </div>
-              );
-            })}
+
+                <div className="sm:text-right shrink-0">
+                  <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
+                    Item Total
+                  </span>
+                  <span className="font-black text-gray-900 text-sm sm:text-base tabular-nums">
+                    ₹{line._lineTotal.toLocaleString("en-IN")}
+                  </span>
+                </div>
+              </div>
+            ))}
 
             {/* Frequently Bought Together */}
             {quickAddons.length > 0 && (
@@ -774,23 +953,28 @@ const Cart = ({
                   Saved for Later ({savedItems.length})
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {savedItems.map((s) => (
-                    <div
-                      key={s._id}
-                      className="flex items-center justify-between border border-gray-200 rounded-lg p-2.5 text-xs"
-                    >
-                      <span className="font-bold text-gray-800 truncate pr-2">
-                        {s.title} — ₹{getItemPrice(s).toLocaleString("en-IN")}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleMoveToCart(s)}
-                        className="text-orange-600 font-bold hover:underline shrink-0 cursor-pointer"
+                  {savedItems.map((s, idx) => {
+                    const variantText = getItemVariantLabel(s);
+                    return (
+                      <div
+                        key={getCartLineKey(s, idx)}
+                        className="flex items-center justify-between border border-gray-200 rounded-lg p-2.5 text-xs"
                       >
-                        Move to Cart
-                      </button>
-                    </div>
-                  ))}
+                        <span className="font-bold text-gray-800 truncate pr-2">
+                          {s.title}
+                          {variantText ? ` (${variantText})` : ""} — ₹
+                          {getItemPrice(s).toLocaleString("en-IN")}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveToCart(s, idx)}
+                          className="text-orange-600 font-bold hover:underline shrink-0 cursor-pointer"
+                        >
+                          Move to Cart
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -811,6 +995,34 @@ const Cart = ({
                 <span className="text-[11px] font-bold text-gray-500">
                   {totalItems} {totalItems === 1 ? "Item" : "Items"}
                 </span>
+              </div>
+
+              {/* Product-wise Price Breakdown */}
+              <div className="bg-orange-50/40 border border-orange-200/70 rounded-xl p-3 space-y-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-gray-700">
+                  Product-Wise Price
+                </p>
+                <div className="space-y-2 divide-y divide-orange-200/50">
+                  {cartLines.map((line) => (
+                    <div
+                      key={line._lineKey}
+                      className="pt-2 first:pt-0 flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-gray-900 truncate">
+                          {line.title}
+                        </p>
+                        <p className="text-[11px] text-gray-600 tabular-nums">
+                          {line._variantLabel ? `${line._variantLabel} • ` : ""}₹
+                          {line._unitPrice.toLocaleString("en-IN")} × {line._qty}
+                        </p>
+                      </div>
+                      <span className="font-extrabold text-gray-900 tabular-nums shrink-0">
+                        ₹{line._lineTotal.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               {/* Coupon Box */}
@@ -1209,6 +1421,61 @@ const Cart = ({
           </form>
         </div>
       </div>
+
+      {/* Login Required Popup Before Placing Order */}
+      {showLoginModal && (
+        <div
+          onClick={() => setShowLoginModal(false)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-gray-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <LogIn className="w-5 h-5 text-orange-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-black">
+                  Login Required To Place Order
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLoginModal(false)}
+                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                aria-label="Close login modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs sm:text-sm text-gray-700">
+              <p>
+                Aapka order save aur track karne ke liye pehle apne account mein{" "}
+                <strong className="text-gray-900">Login</strong> karna zaroori
+                hai.
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowLoginModal(false)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={goToLogin}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+              >
+                Login Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

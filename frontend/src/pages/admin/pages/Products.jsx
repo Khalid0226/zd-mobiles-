@@ -16,10 +16,13 @@ import {
   Truck,
   CheckCircle2,
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import api from "../../../api/axios";
 
 const ADMIN_PRODUCTS_CACHE_KEY = "zd_admin_products_cache_v1";
+const PRODUCTS_PER_PAGE = 10;
 
 const readCachedProducts = () => {
   try {
@@ -355,6 +358,7 @@ const Products = () => {
   const [errorMsg, setErrorMsg] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [productCategoryFilter, setProductCategoryFilter] = useState("All");
+  const [currentPage, setCurrentPage] = useState(1);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [modalSelectedColor, setModalSelectedColor] = useState("");
   const [modalSelectedVariantIdx, setModalSelectedVariantIdx] = useState(0);
@@ -462,22 +466,62 @@ const Products = () => {
 
   const handleRefreshCatalog = () => {
     setSelectedProduct(null);
+    setCurrentPage(1);
     fetchProducts({ showRefreshToast: true, forceSpinner: true });
   };
 
   const filteredProducts = useMemo(() => {
-    return products.filter((item) => {
+    const q = productSearch.trim().toLowerCase();
+
+    return products.filter((item, idx) => {
       const matchesCat =
         productCategoryFilter === "All" ||
         item.category === productCategoryFilter;
-      const q = productSearch.trim().toLowerCase();
-      const matchesQuery =
-        !q ||
-        (item.title || item.name || "").toLowerCase().includes(q) ||
-        (item.brand || "").toLowerCase().includes(q);
-      return matchesCat && matchesQuery;
+      if (!matchesCat) return false;
+      if (!q) return true;
+
+      const resolvedId = getProductId(item, idx).toLowerCase();
+      const mongoId = String(item?._id || "").toLowerCase();
+      const rawId = String(item?.id || "").toLowerCase();
+      const title = String(item?.title || item?.name || "").toLowerCase();
+      const brand = String(item?.brand || "").toLowerCase();
+      const category = String(item?.category || "").toLowerCase();
+
+      return (
+        resolvedId.includes(q) ||
+        mongoId.includes(q) ||
+        rawId.includes(q) ||
+        title.includes(q) ||
+        brand.includes(q) ||
+        category.includes(q)
+      );
     });
   }, [products, productCategoryFilter, productSearch]);
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE)
+  );
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedProducts = useMemo(() => {
+    const startIdx = (currentPage - 1) * PRODUCTS_PER_PAGE;
+    return filteredProducts.slice(startIdx, startIdx + PRODUCTS_PER_PAGE);
+  }, [filteredProducts, currentPage]);
+
+  const startItemNum =
+    filteredProducts.length === 0
+      ? 0
+      : (currentPage - 1) * PRODUCTS_PER_PAGE + 1;
+  const endItemNum = Math.min(
+    currentPage * PRODUCTS_PER_PAGE,
+    filteredProducts.length
+  );
 
   const baseSelectedPrice = selectedProduct
     ? getProductPrice(selectedProduct)
@@ -672,14 +716,20 @@ const Products = () => {
             <input
               type="text"
               value={productSearch}
-              onChange={(e) => setProductSearch(e.target.value)}
-              placeholder="Search product or brand..."
+              onChange={(e) => {
+                setProductSearch(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search by product ID, name or brand..."
               className="w-full border border-gray-300 rounded-lg pl-9 pr-3 py-2 text-xs sm:text-sm outline-none focus:ring-2 focus:ring-orange-500"
             />
           </div>
           <select
             value={productCategoryFilter}
-            onChange={(e) => setProductCategoryFilter(e.target.value)}
+            onChange={(e) => {
+              setProductCategoryFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             className="border border-gray-300 rounded-lg px-3 py-2 text-xs sm:text-sm bg-white outline-none focus:ring-2 focus:ring-orange-500"
           >
             <option value="All">All Categories</option>
@@ -699,8 +749,9 @@ const Products = () => {
           )}
 
           {!loading &&
-            filteredProducts.map((item, idx) => {
-              const itemId = getProductId(item, idx);
+            paginatedProducts.map((item, idx) => {
+              const actualIdx = (currentPage - 1) * PRODUCTS_PER_PAGE + idx;
+              const itemId = getProductId(item, actualIdx);
               const stockVal = Math.max(0, parseStrictNumber(item.stock, 0));
               const priceVal = getProductPrice(item);
               const titleText = item.title || item.name || "Untitled Product";
@@ -792,6 +843,64 @@ const Products = () => {
             </p>
           )}
         </div>
+
+        {/* Pagination Controls (10 products per page) */}
+        {!loading && filteredProducts.length > PRODUCTS_PER_PAGE && (
+          <div className="mt-4 pt-4 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+            <p className="text-gray-500 font-medium">
+              Showing{" "}
+              <strong className="text-gray-900">
+                {startItemNum}–{endItemNum}
+              </strong>{" "}
+              of{" "}
+              <strong className="text-gray-900">
+                {filteredProducts.length}
+              </strong>{" "}
+              products (10 per page)
+            </p>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage === 1}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-45 disabled:cursor-not-allowed font-bold text-gray-700 transition cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Prev</span>
+              </button>
+
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map(
+                (pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setCurrentPage(pageNum)}
+                    className={`min-w-[34px] h-8 px-2.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                      currentPage === pageNum
+                        ? "bg-orange-500 text-white shadow-xs"
+                        : "border border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setCurrentPage((p) => Math.min(totalPages, p + 1))
+                }
+                disabled={currentPage === totalPages}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-45 disabled:cursor-not-allowed font-bold text-gray-700 transition cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Product Detail Modal */}

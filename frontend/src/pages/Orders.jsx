@@ -17,6 +17,9 @@ import {
   RefreshCw,
   X,
   AlertTriangle,
+  LogIn,
+  Copy,
+  Check,
 } from "lucide-react";
 import api from "../api/axios";
 
@@ -34,13 +37,82 @@ const CANCEL_REASONS = [
 
 const OTHER_REASON_OPTION = "Other (Write your own reason)";
 
+const ORDER_STATUS_FILTERS = [
+  "All",
+  "Confirmed",
+  "Shipped",
+  "Out for Delivery",
+  "Delivered",
+  "Cancelled",
+];
+
+const TRACKING_STEPS = [
+  {
+    key: "Confirmed",
+    title: "Order Confirmed",
+    activeDesc: "Order verified & queued",
+    pendingDesc: "Awaiting confirmation",
+  },
+  {
+    key: "Shipped",
+    title: "Shipped",
+    activeDesc: "Packed & dispatched",
+    pendingDesc: "Not shipped yet",
+  },
+  {
+    key: "Out for Delivery",
+    title: "Out for Delivery",
+    activeDesc: "On the way for delivery",
+    pendingDesc: "Delivery dispatch pending",
+  },
+  {
+    key: "Delivered",
+    title: "Delivered",
+    activeDesc: "Order delivered",
+    pendingDesc: "Pending delivery",
+  },
+];
+
 const toSafeNumber = (val, fallback = 0) => {
   const num = Number(val);
   return Number.isFinite(num) ? num : fallback;
 };
 
+const getTrackingNumber = (raw) =>
+  String(
+    raw?.trackingNumber ||
+      raw?.trackingNo ||
+      raw?.awbNumber ||
+      raw?.tracking?.number ||
+      ""
+  ).trim();
+
+const getCourierPartner = (raw) =>
+  String(
+    raw?.courierPartner ||
+      raw?.courierName ||
+      raw?.courier ||
+      raw?.tracking?.courier ||
+      ""
+  ).trim();
+
+const formatDisplayDate = (raw) => {
+  if (!raw) return new Date().toLocaleString("en-IN");
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return String(raw);
+  return parsed.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
 const normalizeOrder = (raw, idx = 0) => {
-  const id = String(raw?.id || raw?.orderNumber || raw?._id || `ord_${idx + 1}`);
+  const id = String(
+    raw?.orderNumber || raw?.id || raw?._id || `ord_${idx + 1}`
+  );
   const dbId = raw?._id ? String(raw._id) : "";
   const mode = raw?.fulfillmentMode === "delivery" ? "delivery" : "pickup";
   const items = Array.isArray(raw?.items)
@@ -70,6 +142,19 @@ const normalizeOrder = (raw, idx = 0) => {
     )
   );
 
+  const rawStatus = String(raw?.status || "Confirmed").trim();
+  const statusLower = rawStatus.toLowerCase();
+  const normalizedStatus =
+    statusLower === "cancelled"
+      ? "Cancelled"
+      : statusLower === "delivered"
+      ? "Delivered"
+      : statusLower === "out for delivery"
+      ? "Out for Delivery"
+      : statusLower === "shipped"
+      ? "Shipped"
+      : "Confirmed";
+
   return {
     ...raw,
     id,
@@ -77,50 +162,40 @@ const normalizeOrder = (raw, idx = 0) => {
     fulfillmentMode: mode,
     items,
     total,
-    status: raw?.status || "Confirmed",
+    status: normalizedStatus,
+    trackingNumber: getTrackingNumber(raw),
+    courierPartner: getCourierPartner(raw),
     cancelReason: raw?.cancelReason || raw?.cancellationReason || "",
-    createdAt:
-      raw?.createdAt ||
-      (raw?.updatedAt ? new Date(raw.updatedAt).toLocaleString("en-IN") : "") ||
-      new Date().toLocaleString("en-IN"),
+    createdAt: formatDisplayDate(raw?.createdAt || raw?.date || raw?.updatedAt),
   };
 };
 
-const getStepsByMode = (mode, order) => {
-  if (mode === "pickup") {
-    const branchLabel =
-      order?.pickupBranchLabel || order?.pickupBranch || "ZD Store";
-    return [
-      "Order Confirmed",
-      `Packed at ${branchLabel}`,
-      "Ready for Pickup",
-      "Collected",
-    ];
-  }
-
-  const pinLabel = order?.pincode ? ` (${order.pincode})` : "";
-  return [
-    "Order Confirmed",
-    "Packed & Dispatched",
-    `All-India Transit${pinLabel}`,
-    "Delivered",
-  ];
+const getActiveStepIndex = (status) => {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "cancelled") return -1;
+  if (s === "delivered") return 3;
+  if (s === "out for delivery") return 2;
+  if (s === "shipped") return 1;
+  return 0; // Confirmed (and legacy Pending / Ready for Pickup mapped to Confirmed)
 };
 
 const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
   const navigate = useNavigate();
   const [backendOrders, setBackendOrders] = useState([]);
   const [hasFetchedBackend, setHasFetchedBackend] = useState(false);
+  const [isUnauthorized, setIsUnauthorized] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [filterMode, setFilterMode] = useState("all"); // "all" | "pickup" | "delivery"
+  const [statusFilter, setStatusFilter] = useState("All");
   const [searchTerm, setSearchTerm] = useState("");
   const [localCancellations, setLocalCancellations] = useState({}); // { [orderId]: reason }
+  const [copiedTrackingId, setCopiedTrackingId] = useState("");
 
   const [cancelTargetOrder, setCancelTargetOrder] = useState(null);
   const [selectedReason, setSelectedReason] = useState(CANCEL_REASONS[0]);
   const [customReason, setCustomReason] = useState("");
   const [reasonError, setReasonError] = useState("");
   const [submittingCancel, setSubmittingCancel] = useState(false);
+  const [pendingCancelPayload, setPendingCancelPayload] = useState(null);
 
   const fetchMyOrders = useCallback(async () => {
     setLoading(true);
@@ -133,8 +208,15 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
         : [];
       setBackendOrders(list.map((ord, idx) => normalizeOrder(ord, idx)));
       setHasFetchedBackend(true);
-    } catch {
-      setHasFetchedBackend(false);
+      setIsUnauthorized(false);
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        setBackendOrders([]);
+        setHasFetchedBackend(true);
+        setIsUnauthorized(true);
+      } else {
+        setHasFetchedBackend(false);
+      }
     } finally {
       setLoading(false);
     }
@@ -145,15 +227,17 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
   }, [fetchMyOrders]);
 
   useEffect(() => {
-    if (!cancelTargetOrder) return;
+    if (!cancelTargetOrder && !pendingCancelPayload) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [cancelTargetOrder]);
+  }, [cancelTargetOrder, pendingCancelPayload]);
 
   const mergedOrders = useMemo(() => {
+    if (isUnauthorized) return [];
+
     const propNormalized = (Array.isArray(orders) ? orders : []).map(
       (ord, idx) => normalizeOrder(ord, idx)
     );
@@ -178,7 +262,13 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
       }
       return ord;
     });
-  }, [orders, backendOrders, hasFetchedBackend, localCancellations]);
+  }, [
+    isUnauthorized,
+    orders,
+    backendOrders,
+    hasFetchedBackend,
+    localCancellations,
+  ]);
 
   const totalSpent = useMemo(() => {
     return mergedOrders
@@ -186,31 +276,63 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
       .reduce((acc, o) => acc + Math.max(0, toSafeNumber(o.total, 0)), 0);
   }, [mergedOrders]);
 
-  const pickupCount = mergedOrders.filter(
-    (o) => o.fulfillmentMode === "pickup"
-  ).length;
-  const deliveryCount = mergedOrders.filter(
-    (o) => o.fulfillmentMode === "delivery"
-  ).length;
+  const statusCounts = useMemo(() => {
+    const counts = {
+      All: mergedOrders.length,
+      Confirmed: 0,
+      Shipped: 0,
+      "Out for Delivery": 0,
+      Delivered: 0,
+      Cancelled: 0,
+    };
+
+    mergedOrders.forEach((ord) => {
+      const st = ord.status || "Confirmed";
+      if (Object.prototype.hasOwnProperty.call(counts, st)) {
+        counts[st] += 1;
+      }
+    });
+
+    return counts;
+  }, [mergedOrders]);
 
   const filteredOrders = useMemo(() => {
     return mergedOrders.filter((order) => {
-      const modeMatch =
-        filterMode === "all" || order.fulfillmentMode === filterMode;
+      const statusMatch =
+        statusFilter === "All" || (order.status || "Confirmed") === statusFilter;
+
+      if (!statusMatch) return false;
 
       const q = searchTerm.trim().toLowerCase();
-      if (!q) return modeMatch;
+      if (!q) return true;
 
       const idMatch = String(order.id || "").toLowerCase().includes(q);
       const pinMatch = String(order.pincode || "").toLowerCase().includes(q);
+      const trackingMatch = String(order.trackingNumber || "")
+        .toLowerCase()
+        .includes(q);
+      const courierMatch = String(order.courierPartner || "")
+        .toLowerCase()
+        .includes(q);
       const itemMatch = (order.items || []).some((item) =>
         String(item.title || "")
           .toLowerCase()
           .includes(q)
       );
-      return modeMatch && (idMatch || pinMatch || itemMatch);
+      return idMatch || pinMatch || trackingMatch || courierMatch || itemMatch;
     });
-  }, [mergedOrders, filterMode, searchTerm]);
+  }, [mergedOrders, statusFilter, searchTerm]);
+
+  const handleCopyTracking = async (orderId, trackingNo) => {
+    if (!trackingNo) return;
+    try {
+      await navigator.clipboard.writeText(trackingNo);
+      setCopiedTrackingId(orderId);
+      setTimeout(() => setCopiedTrackingId(""), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
 
   const handleReorderClick = (items) => {
     if (onReorder) {
@@ -224,16 +346,18 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
     setSelectedReason(CANCEL_REASONS[0]);
     setCustomReason("");
     setReasonError("");
+    setPendingCancelPayload(null);
   };
 
   const closeCancelModal = () => {
     if (submittingCancel) return;
     setCancelTargetOrder(null);
+    setPendingCancelPayload(null);
     setReasonError("");
     setCustomReason("");
   };
 
-  const handleConfirmCancel = async (e) => {
+  const handlePrepareCancel = (e) => {
     e.preventDefault();
     if (!cancelTargetOrder) return;
 
@@ -247,21 +371,32 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
       return;
     }
 
-    setSubmittingCancel(true);
     setReasonError("");
+    setPendingCancelPayload({
+      order: cancelTargetOrder,
+      newStatus: "Cancelled",
+      reason: finalReason,
+    });
+  };
 
-    const order = cancelTargetOrder;
+  const handleConfirmedStatusUpdate = async () => {
+    if (!pendingCancelPayload || submittingCancel) return;
+
+    const { order, newStatus, reason } = pendingCancelPayload;
     const orderId = order.id;
     const targetId = order.dbId || order.id;
 
+    setSubmittingCancel(true);
+    setReasonError("");
+
     try {
       const { data } = await api.patch(`/orders/${targetId}/status`, {
-        status: "Cancelled",
-        cancelReason: finalReason,
+        status: newStatus,
+        cancelReason: reason,
       });
 
       const savedReason =
-        data?.order?.cancelReason || data?.cancelReason || finalReason;
+        data?.order?.cancelReason || data?.cancelReason || reason;
 
       setLocalCancellations((prev) => ({
         ...prev,
@@ -272,7 +407,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
       setBackendOrders((prev) =>
         prev.map((item) =>
           item.id === orderId || (order.dbId && item.dbId === order.dbId)
-            ? { ...item, status: "Cancelled", cancelReason: savedReason }
+            ? { ...item, status: newStatus, cancelReason: savedReason }
             : item
         )
       );
@@ -281,17 +416,52 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
         onCancelOrder(orderId, savedReason);
       }
 
+      setPendingCancelPayload(null);
       setCancelTargetOrder(null);
       setCustomReason("");
     } catch (err) {
+      setPendingCancelPayload(null);
       setReasonError(
         err?.response?.data?.message ||
-          "Order cancel update nahi ho paaya. Dobara try karein."
+          "Order status update nahi ho paaya. Dobara try karein."
       );
     } finally {
       setSubmittingCancel(false);
     }
   };
+
+  if (isUnauthorized && !loading) {
+    return (
+      <div className="bg-gray-100 min-h-screen py-14 px-4">
+        <div className="max-w-md mx-auto bg-white rounded-2xl border border-gray-200 p-8 text-center space-y-4 shadow-xs">
+          <div className="w-16 h-16 rounded-2xl bg-slate-900 text-orange-400 flex items-center justify-center mx-auto shadow-md">
+            <LogIn className="w-8 h-8" />
+          </div>
+          <h1 className="text-xl font-black text-gray-900">
+            Please Sign In To View Orders
+          </h1>
+          <p className="text-xs sm:text-sm text-gray-500 leading-relaxed">
+            Apne orders, live delivery/pickup status aur bills dekhne ke liye
+            kripya apne account mein login karein.
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-1">
+            <Link
+              to="/login"
+              className="inline-flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-6 py-3 rounded-xl shadow-sm transition"
+            >
+              Sign In →
+            </Link>
+            <Link
+              to="/shop"
+              className="inline-flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs sm:text-sm font-bold px-5 py-3 rounded-xl transition"
+            >
+              Continue Shopping
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!mergedOrders.length && !loading) {
     return (
@@ -338,7 +508,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               </p>
             </div>
 
-            {/* Search & Filter Controls */}
+            {/* Search & Refresh Controls */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <div className="relative sm:w-64">
                 <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -346,37 +516,16 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Order ID, pincode ya product..."
+                  placeholder="Order ID, tracking, product..."
                   className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-xl focus:outline-none focus:border-orange-500"
                 />
-              </div>
-
-              <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl">
-                {[
-                  { key: "all", label: `All (${mergedOrders.length})` },
-                  { key: "pickup", label: `Pickup (${pickupCount})` },
-                  { key: "delivery", label: `Delivery (${deliveryCount})` },
-                ].map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setFilterMode(tab.key)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      filterMode === tab.key
-                        ? "bg-orange-500 text-white shadow-xs"
-                        : "text-gray-700 hover:bg-white"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
               </div>
 
               <button
                 type="button"
                 onClick={fetchMyOrders}
                 disabled={loading}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-xs font-bold text-gray-700 transition cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-xs font-bold text-gray-700 transition cursor-pointer"
                 title="Refresh Orders"
               >
                 <RefreshCw
@@ -385,6 +534,27 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                 <span>Refresh</span>
               </button>
             </div>
+          </div>
+
+          {/* Order Status Filter Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {ORDER_STATUS_FILTERS.map((st) => {
+              const active = statusFilter === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className={`shrink-0 px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    active
+                      ? "bg-orange-500 text-white border-orange-500 shadow-xs"
+                      : "bg-gray-50 text-gray-700 border-gray-200 hover:bg-orange-50/60 hover:border-orange-200"
+                  }`}
+                >
+                  {st} ({statusCounts[st] ?? 0})
+                </button>
+              );
+            })}
           </div>
 
           {/* Quick Metrics */}
@@ -433,7 +603,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               <button
                 type="button"
                 onClick={() => {
-                  setFilterMode("all");
+                  setStatusFilter("All");
                   setSearchTerm("");
                 }}
                 className="text-xs font-bold text-orange-600 hover:underline cursor-pointer"
@@ -445,12 +615,15 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
         ) : (
           <div className="space-y-5">
             {filteredOrders.map((order) => {
-              const isCancelled =
-                String(order.status || "").toLowerCase() === "cancelled";
+              const statusLower = String(order.status || "").toLowerCase();
+              const isCancelled = statusLower === "cancelled";
+              const isDelivered = statusLower === "delivered";
+              const isOutForDelivery = statusLower === "out for delivery";
               const mode =
                 order.fulfillmentMode === "delivery" ? "delivery" : "pickup";
-              const steps = getStepsByMode(mode, order);
-              const activeStepIndex = isCancelled ? -1 : 1;
+              const activeStepIndex = getActiveStepIndex(order.status);
+              const hasTracking = Boolean(order.trackingNumber);
+              const isCopied = copiedTrackingId === order.id;
 
               return (
                 <div
@@ -526,40 +699,131 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                     </div>
                   </div>
 
-                  {/* Step Progress Bar */}
+                  {/* Real-Time 4-Step Progress Bar + Live Tracking Strip */}
                   {!isCancelled && (
-                    <div className="px-4 sm:px-6 pt-4 pb-2 bg-orange-50/40 border-b border-gray-100">
+                    <div className="px-4 sm:px-6 pt-4 pb-3 bg-orange-50/40 border-b border-gray-100 space-y-3">
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                        {steps.map((label, idx) => {
+                        {TRACKING_STEPS.map((step, idx) => {
                           const done = idx <= activeStepIndex;
+                          const isCurrent = idx === activeStepIndex;
+
+                          let boxDetail = done ? step.activeDesc : step.pendingDesc;
+                          if (step.key === "Out for Delivery" && done) {
+                            boxDetail = order.trackingNumber
+                              ? `AWB: ${order.trackingNumber}`
+                              : mode === "pickup"
+                              ? "Ready for handoff"
+                              : "Out for delivery";
+                          }
+
                           return (
                             <div
-                              key={label}
+                              key={step.key}
                               className={`rounded-xl border px-3 py-2 text-xs transition ${
-                                done
-                                  ? "bg-white border-orange-300 text-gray-900 shadow-2xs"
+                                isCurrent
+                                  ? "bg-white border-orange-500 text-gray-900 ring-1 ring-orange-500/25 shadow-2xs"
+                                  : done
+                                  ? "bg-white border-emerald-200 text-gray-900 shadow-2xs"
                                   : "bg-gray-50 border-gray-200 text-gray-400"
                               }`}
                             >
-                              <div className="flex items-center justify-between">
+                              <div className="flex items-center justify-between gap-1">
                                 <span
                                   className={`text-[10px] font-extrabold uppercase ${
-                                    done ? "text-orange-600" : "text-gray-400"
+                                    isCurrent
+                                      ? "text-orange-600"
+                                      : done
+                                      ? "text-emerald-700"
+                                      : "text-gray-400"
                                   }`}
                                 >
                                   Step {idx + 1}
                                 </span>
                                 {done && (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                  <CheckCircle2
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      isCurrent
+                                        ? "text-orange-600"
+                                        : "text-emerald-600"
+                                    }`}
+                                  />
                                 )}
                               </div>
-                              <p className="font-bold text-xs mt-0.5 truncate">
-                                {label}
+                              <p className="font-extrabold text-xs mt-0.5 truncate">
+                                {step.title}
+                              </p>
+                              <p
+                                className={`text-[11px] mt-0.5 truncate ${
+                                  done ? "text-gray-600" : "text-gray-400"
+                                }`}
+                              >
+                                {boxDetail}
                               </p>
                             </div>
                           );
                         })}
                       </div>
+
+                      {(hasTracking ||
+                        order.courierPartner ||
+                        isOutForDelivery) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white border border-orange-200/80 rounded-xl px-3.5 py-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-gray-900">
+                              <Truck className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                              <span>
+                                {isOutForDelivery
+                                  ? "Out for Delivery"
+                                  : "Shipment Tracking"}
+                              </span>
+                            </span>
+
+                            {order.trackingNumber ? (
+                              <span className="text-gray-700">
+                                Tracking No.:{" "}
+                                <strong className="font-black text-gray-900 tabular-nums">
+                                  {order.trackingNumber}
+                                </strong>
+                              </span>
+                            ) : (
+                              <span className="text-amber-700 font-semibold">
+                                Tracking number update ho raha hai
+                              </span>
+                            )}
+
+                            {order.courierPartner && (
+                              <span className="text-gray-700">
+                                Courier:{" "}
+                                <strong className="font-extrabold text-orange-700">
+                                  {order.courierPartner}
+                                </strong>
+                              </span>
+                            )}
+                          </div>
+
+                          {order.trackingNumber && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyTracking(order.id, order.trackingNumber)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-[11px] font-bold text-gray-800 transition cursor-pointer"
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3 text-gray-600" />
+                                  <span>Copy No.</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -654,11 +918,32 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                         </span>
                       </div>
 
-                      {order.estimatedDelivery && !isCancelled && (
-                        <div className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
-                          Estimated: {order.estimatedDelivery}
-                        </div>
-                      )}
+                      {(order.trackingNumber || order.courierPartner) &&
+                        !isCancelled && (
+                          <div className="bg-white border border-orange-200 rounded-lg p-2.5 space-y-1 text-[11px]">
+                            <p className="font-extrabold uppercase tracking-wider text-orange-700 text-[10px]">
+                              Tracking &amp; Courier
+                            </p>
+                            {order.trackingNumber && (
+                              <p className="font-bold text-gray-900">
+                                Tracking No.: {order.trackingNumber}
+                              </p>
+                            )}
+                            {order.courierPartner && (
+                              <p className="font-bold text-gray-800">
+                                Courier Partner: {order.courierPartner}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                      {order.estimatedDelivery &&
+                        !isCancelled &&
+                        !isDelivered && (
+                          <div className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                            Estimated: {order.estimatedDelivery}
+                          </div>
+                        )}
 
                       <div className="flex items-center gap-2">
                         <Package className="w-4 h-4 text-orange-600 shrink-0" />
@@ -697,7 +982,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                         </div>
                       )}
 
-                      {!isCancelled && (
+                      {!isCancelled && !isDelivered && (
                         <div className="pt-1 print:hidden">
                           <button
                             type="button"
@@ -724,7 +1009,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
         >
           <form
-            onSubmit={handleConfirmCancel}
+            onSubmit={handlePrepareCancel}
             onClick={(e) => e.stopPropagation()}
             className="bg-white w-full max-w-lg max-h-[90vh] rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden"
           >
@@ -827,10 +1112,84 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                 disabled={submittingCancel}
                 className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
               >
-                {submittingCancel ? "Cancelling..." : "Confirm Cancellation"}
+                Continue to Confirm
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Status Change Popup */}
+      {pendingCancelPayload && (
+        <div
+          onClick={() => !submittingCancel && setPendingCancelPayload(null)}
+          className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-gray-200 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-red-600 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <h3 className="text-sm sm:text-base font-black">
+                  Confirm Status Change
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingCancelPayload(null)}
+                disabled={submittingCancel}
+                className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                aria-label="Close confirmation popup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs sm:text-sm text-gray-700">
+              <p>
+                Kya aap waqai{" "}
+                <strong className="text-gray-900">
+                  Order #{pendingCancelPayload.order.id}
+                </strong>{" "}
+                ka status{" "}
+                <strong className="text-red-600">
+                  {pendingCancelPayload.newStatus}
+                </strong>{" "}
+                karna chahte hain?
+              </p>
+
+              <div className="rounded-xl bg-gray-50 border border-gray-200 p-3 text-xs">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
+                  Selected Reason
+                </span>
+                <span className="font-bold text-gray-900 mt-0.5 block">
+                  {pendingCancelPayload.reason}
+                </span>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingCancelPayload(null)}
+                disabled={submittingCancel}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
+              >
+                No, Go Back
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmedStatusUpdate}
+                disabled={submittingCancel}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+              >
+                {submittingCancel ? "Updating..." : "Yes, Cancel Order"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

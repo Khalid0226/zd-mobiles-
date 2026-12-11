@@ -19,6 +19,7 @@ import {
   FileText,
   RefreshCw,
   AlertTriangle,
+  Truck,
 } from "lucide-react";
 import api from "../../../api/axios";
 import {
@@ -27,12 +28,19 @@ import {
 } from "../../../utils/storeStorage";
 
 const ORDER_STATUSES = [
-  "Pending",
   "Confirmed",
-  "Ready for Pickup",
+  "Shipped",
+  "Out for Delivery",
   "Delivered",
   "Cancelled",
 ];
+
+const OUT_FOR_DELIVERY_STATUS = "Out for Delivery";
+
+const isLockedOrderStatus = (status) => {
+  const normalized = String(status || "").trim().toLowerCase();
+  return normalized === "delivered" || normalized === "cancelled";
+};
 
 const toSafeNumber = (val, fallback = 0) => {
   const num = Number(val);
@@ -43,6 +51,24 @@ const getOrderId = (ord, idx) =>
   String(ord?.orderNumber || ord?.id || ord?._id || `ord_${idx + 1}`);
 
 const getOrderDbId = (ord) => (ord?._id ? String(ord._id) : "");
+
+const getTrackingNumber = (ord) =>
+  String(
+    ord?.trackingNumber ||
+      ord?.trackingNo ||
+      ord?.awbNumber ||
+      ord?.tracking?.number ||
+      ""
+  ).trim();
+
+const getCourierPartner = (ord) =>
+  String(
+    ord?.courierPartner ||
+      ord?.courierName ||
+      ord?.courier ||
+      ord?.tracking?.courier ||
+      ""
+  ).trim();
 
 const getCustomerInfo = (ord, idx) => {
   const cust =
@@ -116,6 +142,8 @@ const getCustomerInfo = (ord, idx) => {
 
   pushField("Fulfillment Mode", ord?.fulfillmentMode);
   pushField("Pickup Branch", ord?.pickupBranchLabel || ord?.pickupBranch);
+  pushField("Tracking Number", getTrackingNumber(ord));
+  pushField("Courier Partner", getCourierPartner(ord));
   pushField("Landmark", landmark);
   pushField("City / Zone", city || ord?.deliveryZone);
   pushField("State", state);
@@ -163,6 +191,13 @@ const getCustomerInfo = (ord, idx) => {
     "cancelReason",
     "cancellationReason",
     "cancelledAt",
+    "trackingNumber",
+    "trackingNo",
+    "awbNumber",
+    "courierPartner",
+    "courierName",
+    "courier",
+    "tracking",
     "totalAmount",
     "total",
     "amount",
@@ -230,32 +265,65 @@ const getCustomerInfo = (ord, idx) => {
   };
 };
 
+const normalizeOrderItem = (item, i = 0) => {
+  const productId = String(
+    item?.productId || item?._id || item?.id || `item_${i}`
+  );
+  const title = String(item?.title || item?.name || "Store Item").trim();
+  const brand = String(item?.brand || "ZD Mobile").trim();
+  const variant = String(
+    item?.variant || item?.storage || item?.ram || ""
+  ).trim();
+  const color = String(item?.color || item?.colour || "").trim();
+  const qty = Math.max(
+    1,
+    Math.floor(toSafeNumber(item?.qty ?? item?.quantity, 1) || 1)
+  );
+  const price = Math.max(0, toSafeNumber(item?.price ?? item?.sellingPrice, 0));
+  const mrp = Math.max(
+    price,
+    toSafeNumber(item?.mrp ?? item?.originalPrice, price)
+  );
+  const lineTotal =
+    item?.lineTotal !== undefined && item?.lineTotal !== null
+      ? Math.max(0, toSafeNumber(item.lineTotal, price * qty))
+      : price * qty;
+  const image = item?.image || item?.images?.[0] || "";
+  const _lineKey = `${productId}__${variant.toLowerCase()}__${color.toLowerCase()}__${price}__${i}`;
+
+  return {
+    _lineKey,
+    id: productId,
+    productId,
+    title,
+    brand,
+    variant,
+    color,
+    qty,
+    price,
+    mrp,
+    lineTotal,
+    image,
+  };
+};
+
 const getOrderItems = (ord) => {
   if (Array.isArray(ord?.items) && ord.items.length > 0) {
-    return ord.items.map((item, i) => ({
-      id: item?._id || item?.productId || item?.id || `item_${i}`,
-      title: item?.title || item?.name || "Store Item",
-      qty: Math.max(
-        1,
-        Math.floor(toSafeNumber(item?.qty ?? item?.quantity, 1) || 1)
-      ),
-      price: Math.max(0, toSafeNumber(item?.price ?? item?.sellingPrice, 0)),
-      image: item?.image || item?.images?.[0] || "",
-      variant: item?.color || item?.variant || item?.storage || "",
-    }));
+    return ord.items.map((item, i) => normalizeOrderItem(item, i));
   }
   return [
-    {
-      id: "default_item",
-      title: ord?.productTitle || ord?.title || "Store Order Item",
-      qty: Math.max(
-        1,
-        Math.floor(toSafeNumber(ord?.qty ?? ord?.quantity, 1) || 1)
-      ),
-      price: Math.max(0, toSafeNumber(ord?.price, 0)),
-      image: ord?.image || "",
-      variant: "",
-    },
+    normalizeOrderItem(
+      {
+        productId: "default_item",
+        title: ord?.productTitle || ord?.title || "Store Order Item",
+        brand: ord?.brand || "ZD Mobile",
+        qty: ord?.qty ?? ord?.quantity ?? 1,
+        price: ord?.price ?? 0,
+        mrp: ord?.mrp ?? ord?.price ?? 0,
+        image: ord?.image || "",
+      },
+      0
+    ),
   ];
 };
 
@@ -268,7 +336,7 @@ const getOrderTotal = (ord, items) => {
 
   if (Number.isFinite(direct) && direct > 0) return direct;
 
-  const calculated = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const calculated = items.reduce((sum, item) => sum + item.lineTotal, 0);
   if (calculated > 0) return calculated;
 
   return Number.isFinite(direct) ? Math.max(0, direct) : 0;
@@ -294,7 +362,9 @@ const getStatusBadgeClass = (status) => {
   switch (status) {
     case "Delivered":
       return "bg-emerald-50 text-emerald-700 border-emerald-200";
-    case "Ready for Pickup":
+    case "Out for Delivery":
+      return "bg-orange-50 text-orange-700 border-orange-200";
+    case "Shipped":
       return "bg-indigo-50 text-indigo-700 border-indigo-200";
     case "Confirmed":
       return "bg-blue-50 text-blue-700 border-blue-200";
@@ -314,6 +384,9 @@ const Orders = () => {
   const [expandedId, setExpandedId] = useState(null);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [pendingStatusChange, setPendingStatusChange] = useState(null);
+  const [trackingInput, setTrackingInput] = useState("");
+  const [courierInput, setCourierInput] = useState("");
+  const [trackingError, setTrackingError] = useState("");
   const [toast, setToast] = useState("");
 
   const notify = useCallback((msg) => {
@@ -356,24 +429,47 @@ const Orders = () => {
     };
   }, [selectedOrderId, pendingStatusChange]);
 
-  // Step 1: Open confirmation popup before changing status
   const requestStatusChange = (orderId, newStatus, currentStatus) => {
     if (!newStatus || newStatus === currentStatus) return;
-    if (String(currentStatus || "").toLowerCase() === "cancelled") return;
+    if (isLockedOrderStatus(currentStatus)) return;
     if (updatingOrderId === orderId) return;
+
+    const matchedOrder = orders.find(
+      (ord, idx) => getOrderId(ord, idx) === orderId
+    );
+
+    setTrackingError("");
+    setTrackingInput(
+      newStatus === OUT_FOR_DELIVERY_STATUS
+        ? getTrackingNumber(matchedOrder)
+        : ""
+    );
+    setCourierInput(
+      newStatus === OUT_FOR_DELIVERY_STATUS
+        ? getCourierPartner(matchedOrder)
+        : ""
+    );
 
     setPendingStatusChange({
       orderId,
-      oldStatus: currentStatus || "Pending",
+      oldStatus: currentStatus || "Confirmed",
       newStatus,
     });
   };
 
-  // Step 2: Persist status to MongoDB after admin confirms
   const handleConfirmStatusChange = async () => {
     if (!pendingStatusChange) return;
 
     const { orderId, newStatus } = pendingStatusChange;
+    const isOutForDelivery = newStatus === OUT_FOR_DELIVERY_STATUS;
+    const cleanTracking = trackingInput.trim();
+    const cleanCourier = courierInput.trim();
+
+    if (isOutForDelivery && !cleanTracking) {
+      setTrackingError("Out for Delivery ke liye Tracking Number zaroori hai.");
+      return;
+    }
+
     const previousOrders = orders;
 
     let targetId = "";
@@ -382,9 +478,19 @@ const Orders = () => {
       if (currentId === orderId) {
         targetId = getOrderDbId(ord) || currentId;
         const isCancel = String(newStatus).toLowerCase() === "cancelled";
+        const nextTracking = isOutForDelivery
+          ? cleanTracking
+          : getTrackingNumber(ord);
+        const nextCourier = isOutForDelivery
+          ? cleanCourier
+          : getCourierPartner(ord);
+
         return {
           ...ord,
           status: newStatus,
+          trackingNumber: nextTracking,
+          trackingNo: nextTracking,
+          courierPartner: nextCourier,
           cancelReason: isCancel ? ord?.cancelReason || "" : "",
           cancelledAt: isCancel
             ? ord?.cancelledAt || new Date().toISOString()
@@ -396,34 +502,67 @@ const Orders = () => {
 
     if (!targetId) {
       setPendingStatusChange(null);
+      setTrackingError("");
       notify("Order ID nahi mila.");
       return;
     }
 
+    const patchPayload = isOutForDelivery
+      ? {
+          status: newStatus,
+          trackingNumber: cleanTracking,
+          trackingNo: cleanTracking,
+          ...(cleanCourier ? { courierPartner: cleanCourier } : {}),
+        }
+      : { status: newStatus };
+
     setPendingStatusChange(null);
+    setTrackingError("");
     setOrders(optimisticOrders);
     setUpdatingOrderId(orderId);
 
     try {
-      const { data } = await api.patch(`/orders/${targetId}/status`, {
-        status: newStatus,
-      });
+      const { data } = await api.patch(
+        `/orders/${targetId}/status`,
+        patchPayload
+      );
 
       const updatedOrders = optimisticOrders.map((ord, index) => {
         if (getOrderId(ord, index) !== orderId) return ord;
+        const mergedTracking =
+          data?.order?.trackingNumber ||
+          data?.order?.trackingNo ||
+          (isOutForDelivery ? cleanTracking : getTrackingNumber(ord));
+        const mergedCourier =
+          data?.order?.courierPartner ||
+          (isOutForDelivery ? cleanCourier : getCourierPartner(ord));
+
         if (data?.order) {
           return {
             ...ord,
             ...data.order,
             status: data.order.status || newStatus,
+            trackingNumber: mergedTracking,
+            trackingNo: mergedTracking,
+            courierPartner: mergedCourier,
           };
         }
-        return { ...ord, status: newStatus };
+        return {
+          ...ord,
+          status: newStatus,
+          trackingNumber: mergedTracking,
+          trackingNo: mergedTracking,
+          courierPartner: mergedCourier,
+        };
       });
 
       setOrders(updatedOrders);
       saveStoredOrders(updatedOrders);
-      notify(`Order #${orderId} status "${newStatus}" DB mein update ho gaya.`);
+      notify(
+        isOutForDelivery
+          ? `Order #${orderId} "Out for Delivery" (Tracking: ${cleanTracking}) update ho gaya.`
+          : `Order #${orderId} status "${newStatus}" DB mein update ho gaya.`
+      );
     } catch (err) {
       setOrders(previousOrders);
       saveStoredOrders(previousOrders);
@@ -450,7 +589,9 @@ const Orders = () => {
       const customer = getCustomerInfo(ord, idx);
       const items = getOrderItems(ord);
       const total = getOrderTotal(ord, items);
-      const status = ord?.status || "Pending";
+      const status = ord?.status || "Confirmed";
+      const trackingNumber = getTrackingNumber(ord);
+      const courierPartner = getCourierPartner(ord);
       const cancelReason = String(
         ord?.cancelReason || ord?.cancellationReason || ""
       ).trim();
@@ -475,6 +616,8 @@ const Orders = () => {
         items,
         total,
         status,
+        trackingNumber,
+        courierPartner,
         cancelReason,
         cancelledAt,
         totalUnits,
@@ -483,6 +626,13 @@ const Orders = () => {
       };
     });
   }, [orders]);
+
+  const statusOptionsForOrder = useCallback((currentStatus) => {
+    if (currentStatus && !ORDER_STATUSES.includes(currentStatus)) {
+      return [currentStatus, ...ORDER_STATUSES];
+    }
+    return ORDER_STATUSES;
+  }, []);
 
   const stats = useMemo(() => {
     let activeCount = 0;
@@ -493,7 +643,7 @@ const Orders = () => {
       if (status !== "Cancelled") {
         revenue += toSafeNumber(total, 0);
       }
-      if (status === "Delivered" || status === "Ready for Pickup") {
+      if (status === "Delivered") {
         completedCount += 1;
       } else if (status !== "Cancelled") {
         activeCount += 1;
@@ -512,17 +662,33 @@ const Orders = () => {
     const q = searchQuery.trim().toLowerCase();
 
     return enrichedOrders.filter(
-      ({ ordId, customer, items, status, cancelReason }) => {
+      ({
+        ordId,
+        customer,
+        items,
+        status,
+        trackingNumber,
+        courierPartner,
+        cancelReason,
+      }) => {
         const matchesStatus = statusFilter === "All" || status === statusFilter;
         if (!matchesStatus) return false;
 
         if (!q) return true;
-        const itemMatch = items.some((it) => it.title.toLowerCase().includes(q));
+        const itemMatch = items.some(
+          (it) =>
+            it.title.toLowerCase().includes(q) ||
+            it.brand.toLowerCase().includes(q) ||
+            it.variant.toLowerCase().includes(q) ||
+            it.color.toLowerCase().includes(q)
+        );
         return (
           String(ordId).toLowerCase().includes(q) ||
           customer.name.toLowerCase().includes(q) ||
           customer.phone.toLowerCase().includes(q) ||
           customer.fullAddress.toLowerCase().includes(q) ||
+          trackingNumber.toLowerCase().includes(q) ||
+          courierPartner.toLowerCase().includes(q) ||
           cancelReason.toLowerCase().includes(q) ||
           itemMatch
         );
@@ -538,6 +704,11 @@ const Orders = () => {
 
   const isActiveOrderCancelled =
     String(activeOrder?.status || "").toLowerCase() === "cancelled";
+
+  const isActiveOrderLocked = isLockedOrderStatus(activeOrder?.status);
+
+  const isConfirmingOutForDelivery =
+    pendingStatusChange?.newStatus === OUT_FOR_DELIVERY_STATUS;
 
   return (
     <div className="space-y-5">
@@ -606,7 +777,7 @@ const Orders = () => {
         <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-              Pickup / Delivered
+              Delivered
             </span>
             <span className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
               <CheckCircle2 className="w-4 h-4" />
@@ -641,7 +812,8 @@ const Orders = () => {
               Customer Orders ({filteredOrders.length})
             </h2>
             <p className="text-xs text-gray-500">
-              Order ID, customer name, phone, pincode ya product se search karein
+              Order ID, customer name, phone, tracking no., pincode ya product se
+              search karein
             </p>
           </div>
 
@@ -652,7 +824,7 @@ const Orders = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search order, customer, item..."
+                placeholder="Search order, customer, tracking..."
                 className="w-full sm:w-64 h-9 pl-9 pr-3 border border-gray-300 rounded-xl text-xs sm:text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
               />
             </div>
@@ -697,6 +869,8 @@ const Orders = () => {
                 items,
                 total,
                 status,
+                trackingNumber,
+                courierPartner,
                 cancelReason,
                 cancelledAt,
                 totalUnits,
@@ -705,7 +879,9 @@ const Orders = () => {
                 const isExpanded = expandedId === ordId;
                 const isCancelled =
                   String(status || "").toLowerCase() === "cancelled";
+                const isStatusLocked = isLockedOrderStatus(status);
                 const isUpdating = updatingOrderId === ordId;
+                const rowStatusOptions = statusOptionsForOrder(status);
 
                 return (
                   <div
@@ -735,6 +911,16 @@ const Orders = () => {
                           >
                             {status}
                           </span>
+                          {trackingNumber && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+                              <Truck className="w-3 h-3 text-orange-400" />
+                              <span>
+                                {courierPartner
+                                  ? `${courierPartner}: ${trackingNumber}`
+                                  : `AWB / Tracking: ${trackingNumber}`}
+                              </span>
+                            </span>
+                          )}
                           <span className="text-xs text-gray-400 font-medium">
                             &bull; {formatOrderDate(ord)}
                           </span>
@@ -775,18 +961,18 @@ const Orders = () => {
                           <select
                             aria-label={`Change status for order ${ordId}`}
                             value={status}
-                            disabled={isCancelled || isUpdating}
+                            disabled={isStatusLocked || isUpdating}
                             onChange={(e) =>
                               requestStatusChange(ordId, e.target.value, status)
                             }
                             title={
-                              isCancelled
-                                ? "Cancelled order ka status change nahi ho sakta"
+                              isStatusLocked
+                                ? `${status} order ka status change nahi ho sakta`
                                 : "Order status change karein"
                             }
                             className="h-9 border border-gray-300 rounded-xl px-3 text-xs sm:text-sm font-bold text-gray-800 bg-white disabled:bg-gray-100 disabled:text-gray-400 disabled:opacity-70 disabled:cursor-not-allowed outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition cursor-pointer"
                           >
-                            {ORDER_STATUSES.map((st) => (
+                            {rowStatusOptions.map((st) => (
                               <option key={st} value={st}>
                                 {st}
                               </option>
@@ -831,50 +1017,74 @@ const Orders = () => {
 
                     {/* Items Preview Strip */}
                     <div className="p-4 sm:px-5 space-y-2.5">
-                      {items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-3 py-1.5 border-b border-gray-100 last:border-b-0"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-11 h-11 rounded-lg bg-gray-50 border border-gray-200 overflow-hidden flex items-center justify-center shrink-0 p-1">
-                              {item.image ? (
-                                <img
-                                  src={item.image}
-                                  alt={item.title}
-                                  className="w-full h-full object-contain"
-                                />
-                              ) : (
-                                <Package className="w-4 h-4 text-gray-400" />
+                      {items.map((item) => {
+                        const specParts = [item.variant, item.color].filter(
+                          Boolean
+                        );
+                        return (
+                          <div
+                            key={item._lineKey}
+                            className="flex items-center justify-between gap-3 py-1.5 border-b border-gray-100 last:border-b-0"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-11 h-11 rounded-lg bg-gray-50 border border-gray-200 overflow-hidden flex items-center justify-center shrink-0 p-1">
+                                {item.image ? (
+                                  <img
+                                    src={item.image}
+                                    alt={item.title}
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : (
+                                  <Package className="w-4 h-4 text-gray-400" />
+                                )}
+                              </div>
+
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-orange-600">
+                                    {item.brand}
+                                  </span>
+                                  {specParts.length > 0 && (
+                                    <span className="text-[10px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-1.5 py-0.5 rounded">
+                                      {specParts.join(" • ")}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
+                                  {item.title}
+                                </p>
+                                <p className="text-[11px] text-gray-500 tabular-nums">
+                                  Qty:{" "}
+                                  <span className="font-bold text-gray-700">
+                                    {item.qty}
+                                  </span>{" "}
+                                  &bull; Unit:{" "}
+                                  <span className="font-semibold text-gray-700">
+                                    ₹{item.price.toLocaleString("en-IN")}
+                                  </span>
+                                  {item.mrp > item.price && (
+                                    <span className="line-through text-gray-400 ml-1">
+                                      ₹{item.mrp.toLocaleString("en-IN")}
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <p className="text-xs sm:text-sm font-extrabold text-gray-900 tabular-nums">
+                                ₹{item.lineTotal.toLocaleString("en-IN")}
+                              </p>
+                              {item.price > 0 && item.qty > 1 && (
+                                <p className="text-[11px] text-gray-400 tabular-nums">
+                                  ₹{item.price.toLocaleString("en-IN")} ×{" "}
+                                  {item.qty}
+                                </p>
                               )}
                             </div>
-
-                            <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
-                                {item.title}
-                              </p>
-                              <p className="text-[11px] text-gray-500">
-                                Qty:{" "}
-                                <span className="font-bold text-gray-700">
-                                  {item.qty}
-                                </span>
-                                {item.variant ? ` • ${item.variant}` : ""}
-                              </p>
-                            </div>
                           </div>
-
-                          <div className="text-right shrink-0">
-                            <p className="text-xs sm:text-sm font-extrabold text-gray-900 tabular-nums">
-                              ₹{(item.price * item.qty).toLocaleString("en-IN")}
-                            </p>
-                            {item.price > 0 && item.qty > 1 && (
-                              <p className="text-[11px] text-gray-400 tabular-nums">
-                                ₹{item.price.toLocaleString("en-IN")} each
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     {/* Inline Quick Metadata Strip */}
@@ -891,6 +1101,12 @@ const Orders = () => {
                             <CreditCard className="w-3.5 h-3.5 text-orange-600" />
                             {paymentMethod}
                           </p>
+                          {trackingNumber && (
+                            <p className="text-[11px] font-bold text-orange-700 mt-1.5">
+                              Tracking: {trackingNumber}
+                              {courierPartner ? ` (${courierPartner})` : ""}
+                            </p>
+                          )}
                         </div>
 
                         <div className="bg-white rounded-xl border border-gray-200 p-3">
@@ -975,6 +1191,26 @@ const Orders = () => {
 
             {/* Scrollable Detail Body */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-6 flex-1">
+              {/* Tracking Banner in Modal */}
+              {activeOrder.trackingNumber && (
+                <div className="p-4 rounded-xl bg-orange-50 border border-orange-200 text-xs text-orange-950 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Truck className="w-4 h-4 text-orange-600 shrink-0" />
+                    <div>
+                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-orange-700">
+                        Shipment Tracking Details
+                      </p>
+                      <p className="text-sm font-black text-gray-900 mt-0.5">
+                        {activeOrder.trackingNumber}
+                        {activeOrder.courierPartner
+                          ? ` • ${activeOrder.courierPartner}`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Cancellation Reason Banner in Modal */}
               {isActiveOrderCancelled && (
                 <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2.5">
@@ -1087,42 +1323,68 @@ const Orders = () => {
                   Ordered Items ({activeOrder.items.length})
                 </h4>
                 <div className="rounded-xl border border-gray-200 divide-y divide-gray-100 overflow-hidden">
-                  {activeOrder.items.map((item) => (
-                    <div
-                      key={item.id}
-                      className="p-3.5 sm:p-4 bg-white flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <div className="w-12 h-12 rounded-lg bg-gray-50 border border-gray-200 flex items-center justify-center p-1 shrink-0">
-                          {item.image ? (
-                            <img
-                              src={item.image}
-                              alt={item.title}
-                              className="w-full h-full object-contain"
-                            />
-                          ) : (
-                            <Package className="w-4 h-4 text-gray-400" />
-                          )}
+                  {activeOrder.items.map((item) => {
+                    const specParts = [item.variant, item.color].filter(
+                      Boolean
+                    );
+                    return (
+                      <div
+                        key={item._lineKey}
+                        className="p-3.5 sm:p-4 bg-white flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-12 h-12 rounded-lg bg-gray-50 border border-gray-200 flex items-center justify-center p-1 shrink-0">
+                            {item.image ? (
+                              <img
+                                src={item.image}
+                                alt={item.title}
+                                className="w-full h-full object-contain"
+                              />
+                            ) : (
+                              <Package className="w-4 h-4 text-gray-400" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-orange-600">
+                                {item.brand}
+                              </span>
+                              {specParts.length > 0 && (
+                                <span className="text-[10px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-1.5 py-0.5 rounded">
+                                  {specParts.join(" • ")}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs sm:text-sm font-bold text-gray-900 mt-0.5">
+                              {item.title}
+                            </p>
+                            <p className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
+                              Unit Price:{" "}
+                              <strong>
+                                ₹{item.price.toLocaleString("en-IN")}
+                              </strong>
+                              {item.mrp > item.price && (
+                                <span className="line-through text-gray-400 ml-1">
+                                  ₹{item.mrp.toLocaleString("en-IN")}
+                                </span>
+                              )}{" "}
+                              &bull; Qty: <strong>{item.qty}</strong> &bull;
+                              Product ID: <span>{item.productId}</span>
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="text-xs sm:text-sm font-bold text-gray-900">
-                            {item.title}
-                          </p>
-                          <p className="text-[11px] text-gray-500 mt-0.5">
-                            Unit Price: ₹{item.price.toLocaleString("en-IN")}{" "}
-                            &bull; Qty: <strong>{item.qty}</strong>
-                            {item.variant ? ` • ${item.variant}` : ""}
-                          </p>
-                        </div>
-                      </div>
 
-                      <div className="text-right shrink-0">
-                        <p className="text-sm font-black text-gray-900 tabular-nums">
-                          ₹{(item.price * item.qty).toLocaleString("en-IN")}
-                        </p>
+                        <div className="text-right shrink-0">
+                          <p className="text-[10px] uppercase tracking-wider text-gray-400">
+                            Item Total
+                          </p>
+                          <p className="text-sm font-black text-gray-900 tabular-nums">
+                            ₹{item.lineTotal.toLocaleString("en-IN")}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1165,7 +1427,7 @@ const Orders = () => {
                   id="modal-order-status"
                   value={activeOrder.status}
                   disabled={
-                    isActiveOrderCancelled ||
+                    isActiveOrderLocked ||
                     updatingOrderId === activeOrder.ordId
                   }
                   onChange={(e) =>
@@ -1176,13 +1438,13 @@ const Orders = () => {
                     )
                   }
                   title={
-                    isActiveOrderCancelled
-                      ? "Cancelled order ka status change nahi ho sakta"
+                    isActiveOrderLocked
+                      ? `${activeOrder.status} order ka status change nahi ho sakta`
                       : "Order status change karein"
                   }
                   className="h-9 border border-gray-300 rounded-xl px-3 text-xs sm:text-sm font-bold text-gray-900 bg-white disabled:bg-gray-100 disabled:text-gray-400 disabled:opacity-70 disabled:cursor-not-allowed outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition cursor-pointer"
                 >
-                  {ORDER_STATUSES.map((st) => (
+                  {statusOptionsForOrder(activeOrder.status).map((st) => (
                     <option key={st} value={st}>
                       {st}
                     </option>
@@ -1202,10 +1464,13 @@ const Orders = () => {
         </div>
       )}
 
-      {/* Confirm Status Change Popup */}
+      {/* Confirm Status Change Popup + Tracking Number Input for Out for Delivery */}
       {pendingStatusChange && (
         <div
-          onClick={() => setPendingStatusChange(null)}
+          onClick={() => {
+            setPendingStatusChange(null);
+            setTrackingError("");
+          }}
           className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
         >
           <div
@@ -1214,14 +1479,23 @@ const Orders = () => {
           >
             <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5 text-orange-400 shrink-0" />
+                {isConfirmingOutForDelivery ? (
+                  <Truck className="w-5 h-5 text-orange-400 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 text-orange-400 shrink-0" />
+                )}
                 <h3 className="text-sm sm:text-base font-black">
-                  Confirm Status Change
+                  {isConfirmingOutForDelivery
+                    ? "Out for Delivery & Tracking No."
+                    : "Confirm Status Change"}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setPendingStatusChange(null)}
+                onClick={() => {
+                  setPendingStatusChange(null);
+                  setTrackingError("");
+                }}
                 className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
                 aria-label="Close confirmation popup"
               >
@@ -1229,39 +1503,88 @@ const Orders = () => {
               </button>
             </div>
 
-            <div className="p-5 space-y-3 text-xs sm:text-sm text-gray-700">
+            <div className="p-5 space-y-3.5 text-xs sm:text-sm text-gray-700">
               <p>
                 Kya aap{" "}
                 <strong className="text-gray-900">
                   Order #{pendingStatusChange.orderId}
                 </strong>{" "}
                 ka status{" "}
-                <span className="font-bold text-gray-800">
-                  "{pendingStatusChange.oldStatus}"
+                <span className="font-bold text-gray-900">
+                  {pendingStatusChange.oldStatus}
                 </span>{" "}
-                se badal kar{" "}
-                <strong className="text-orange-600">
-                  "{pendingStatusChange.newStatus}"
-                </strong>{" "}
+                se{" "}
+                <span className="font-extrabold text-orange-600">
+                  {pendingStatusChange.newStatus}
+                </span>{" "}
                 karna chahte hain?
               </p>
+
+              {isConfirmingOutForDelivery && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="out-for-delivery-tracking-input"
+                      className="block text-xs font-extrabold text-gray-800"
+                    >
+                      Tracking Number / AWB *
+                    </label>
+                    <input
+                      id="out-for-delivery-tracking-input"
+                      type="text"
+                      value={trackingInput}
+                      onChange={(e) => {
+                        setTrackingInput(e.target.value);
+                        if (trackingError) setTrackingError("");
+                      }}
+                      placeholder="Enter tracking number (e.g. DEL123456789)"
+                      className="w-full h-9 px-3 rounded-xl border border-gray-300 text-xs sm:text-sm font-semibold text-gray-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="out-for-delivery-courier-input"
+                      className="block text-xs font-bold text-gray-700"
+                    >
+                      Courier Partner (Optional)
+                    </label>
+                    <input
+                      id="out-for-delivery-courier-input"
+                      type="text"
+                      value={courierInput}
+                      onChange={(e) => setCourierInput(e.target.value)}
+                      placeholder="e.g. Delhivery, BlueDart, DTDC"
+                      className="w-full h-9 px-3 rounded-xl border border-gray-300 text-xs sm:text-sm text-gray-900 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+                    />
+                  </div>
+
+                  {trackingError && (
+                    <p className="text-xs font-bold text-red-600">
+                      {trackingError}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2.5">
               <button
                 type="button"
-                onClick={() => setPendingStatusChange(null)}
+                onClick={() => {
+                  setPendingStatusChange(null);
+                  setTrackingError("");
+                }}
                 className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-xs sm:text-sm font-bold text-gray-700 transition cursor-pointer"
               >
                 Cancel
               </button>
-
               <button
                 type="button"
                 onClick={handleConfirmStatusChange}
                 className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold transition cursor-pointer"
               >
-                Confirm Change
+                Confirm
               </button>
             </div>
           </div>

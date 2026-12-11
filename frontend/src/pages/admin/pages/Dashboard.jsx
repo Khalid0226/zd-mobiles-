@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
   IndianRupee,
@@ -7,30 +7,68 @@ import {
   PlusCircle,
   ArrowRight,
   TrendingUp,
+  RefreshCw,
 } from "lucide-react";
-import {
-  getStoredProducts,
-  getStoredOrders,
-} from "../../../utils/storeStorage";
+import api from "../../../api/axios";
+
+const DASHBOARD_CACHE_KEY = "zd_admin_dashboard_cache_v1";
+
+const readDashboardCache = () => {
+  try {
+    const raw = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return { products: [], orders: [], customersCount: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      products: Array.isArray(parsed?.products) ? parsed.products : [],
+      orders: Array.isArray(parsed?.orders) ? parsed.orders : [],
+      customersCount: Number(parsed?.customersCount) || 0,
+    };
+  } catch {
+    return { products: [], orders: [], customersCount: 0 };
+  }
+};
+
+const writeDashboardCache = (payload) => {
+  try {
+    sessionStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const toSafeNumber = (val, fallback = 0) => {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+};
 
 const getOrderAmount = (ord) => {
-  const direct = Number(ord?.totalAmount ?? ord?.total ?? ord?.amount ?? NaN);
-  if (!Number.isNaN(direct) && direct > 0) return direct;
+  const rawDirect = ord?.totalAmount ?? ord?.total ?? ord?.amount;
+  const direct =
+    rawDirect !== undefined && rawDirect !== null && rawDirect !== ""
+      ? Number(rawDirect)
+      : NaN;
+  if (Number.isFinite(direct) && direct > 0) return direct;
 
   if (Array.isArray(ord?.items) && ord.items.length > 0) {
     const itemsSum = ord.items.reduce((acc, item) => {
-      const price = Number(item?.price ?? item?.sellingPrice ?? 0) || 0;
-      const qty = Number(item?.qty ?? item?.quantity ?? 1) || 1;
+      const price = Math.max(
+        0,
+        toSafeNumber(item?.price ?? item?.sellingPrice ?? item?.offerPrice, 0)
+      );
+      const qty = Math.max(
+        1,
+        Math.floor(toSafeNumber(item?.qty ?? item?.quantity, 1) || 1)
+      );
       return acc + price * qty;
     }, 0);
     if (itemsSum > 0) return itemsSum;
   }
 
-  return !Number.isNaN(direct) ? direct : 0;
+  return Number.isFinite(direct) ? Math.max(0, direct) : 0;
 };
 
 const getOrderDateLabel = (ord, idx) => {
-  const rawDate = ord?.createdAt || ord?.date || ord?.orderDate;
+  const rawDate = ord?.createdAt || ord?.date || ord?.orderDate || ord?.updatedAt;
   if (rawDate) {
     const parsed = new Date(rawDate);
     if (!Number.isNaN(parsed.getTime())) {
@@ -44,13 +82,16 @@ const getOrderDateLabel = (ord, idx) => {
 };
 
 const getStatusBadgeClass = (status) => {
-  switch (status) {
-    case "Delivered":
+  const normalized = String(status || "").trim().toLowerCase();
+  switch (normalized) {
+    case "delivered":
       return "bg-emerald-50 text-emerald-700 border-emerald-200";
-    case "Confirmed":
-    case "Ready for Pickup":
+    case "confirmed":
+    case "shipped":
+    case "out for delivery":
+    case "ready for pickup":
       return "bg-blue-50 text-blue-700 border-blue-200";
-    case "Cancelled":
+    case "cancelled":
       return "bg-red-50 text-red-700 border-red-200";
     default:
       return "bg-amber-50 text-amber-700 border-amber-200";
@@ -58,10 +99,10 @@ const getStatusBadgeClass = (status) => {
 };
 
 const formatCompactRupees = (val) => {
-  const num = Number(val) || 0;
+  const num = toSafeNumber(val, 0);
   if (num >= 100000) return `₹${(num / 100000).toFixed(1)}L`;
   if (num >= 1000) return `₹${(num / 1000).toFixed(1)}k`;
-  return `₹${num}`;
+  return `₹${num.toLocaleString("en-IN")}`;
 };
 
 const buildSmoothPath = (pts) => {
@@ -87,69 +128,164 @@ const buildSmoothPath = (pts) => {
   return d;
 };
 
+const extractList = (data, keys = []) => {
+  for (const key of keys) {
+    if (Array.isArray(data?.[key])) return data[key];
+  }
+  if (Array.isArray(data)) return data;
+  return [];
+};
+
 const Dashboard = () => {
-  const products = useMemo(() => getStoredProducts(), []);
-  const orders = useMemo(() => getStoredOrders(), []);
+  const initialCache = useMemo(() => readDashboardCache(), []);
+  const [products, setProducts] = useState(initialCache.products);
+  const [orders, setOrders] = useState(initialCache.orders);
+  const [apiCustomersCount, setApiCustomersCount] = useState(
+    initialCache.customersCount
+  );
+  const [loading, setLoading] = useState(
+    initialCache.products.length === 0 && initialCache.orders.length === 0
+  );
+  const [errorMsg, setErrorMsg] = useState("");
   const [activeIdx, setActiveIdx] = useState(null);
+
+  const fetchDashboardData = useCallback(async ({ showSpinner = false } = {}) => {
+    if (showSpinner) setLoading(true);
+    setErrorMsg("");
+
+    try {
+      const [productsRes, ordersRes, customersRes] = await Promise.allSettled([
+        api.get("/admin/products"),
+        api.get("/admin/orders").catch(() => api.get("/orders")),
+        api.get("/admin/customers"),
+      ]);
+
+      let nextProducts = products;
+      if (productsRes.status === "fulfilled") {
+        nextProducts = extractList(productsRes.value?.data, [
+          "products",
+          "items",
+        ]);
+        setProducts(nextProducts);
+      }
+
+      let nextOrders = orders;
+      if (ordersRes.status === "fulfilled") {
+        nextOrders = extractList(ordersRes.value?.data, ["orders", "data"]);
+        setOrders(nextOrders);
+      }
+
+      let nextCustomersCount = apiCustomersCount;
+      if (customersRes.status === "fulfilled") {
+        const custData = customersRes.value?.data;
+        const custList = extractList(custData, [
+          "customers",
+          "users",
+          "data",
+        ]);
+        nextCustomersCount =
+          typeof custData?.total === "number"
+            ? custData.total
+            : typeof custData?.count === "number"
+            ? custData.count
+            : custList.length;
+        setApiCustomersCount(nextCustomersCount);
+      }
+
+      if (
+        productsRes.status === "rejected" &&
+        ordersRes.status === "rejected"
+      ) {
+        const err = productsRes.reason || ordersRes.reason;
+        setErrorMsg(
+          err?.response?.data?.message ||
+            "Dashboard ka live data load nahi ho paaya. Backend API check karein."
+        );
+      } else {
+        writeDashboardCache({
+          products: nextProducts,
+          orders: nextOrders,
+          customersCount: nextCustomersCount,
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [apiCustomersCount, orders, products]);
+
+  useEffect(() => {
+    fetchDashboardData({
+      showSpinner:
+        initialCache.products.length === 0 && initialCache.orders.length === 0,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const totalRevenue = useMemo(
     () =>
       orders
-        .filter((o) => (o.status || "Pending") !== "Cancelled")
+        .filter(
+          (o) => String(o.status || "Pending").trim().toLowerCase() !== "cancelled"
+        )
         .reduce((sum, o) => sum + getOrderAmount(o), 0),
     [orders]
   );
 
   const lowStockProducts = useMemo(
-    () => products.filter((p) => Number(p.stock ?? 10) <= 3),
+    () => products.filter((p) => toSafeNumber(p.stock, 0) <= 3),
     [products]
   );
 
-  const uniqueCustomersCount = useMemo(() => {
+  const activeCustomersCount = useMemo(() => {
+    if (apiCustomersCount > 0) return apiCustomersCount;
+
     const keys = new Set();
     orders.forEach((ord, index) => {
       const cust = ord.customer || ord.shippingAddress || ord.user || {};
-      const name = (
-        cust.name ||
-        ord.customerName ||
-        `Customer #${index + 1}`
+      const email = String(
+        cust.email || ord.customerEmail || ord.email || ""
       )
         .trim()
         .toLowerCase();
-      const phone = (cust.phone || ord.phone || ord.mobile || "").trim();
-      keys.add(phone ? `${name}_${phone}` : `${name}_${index}`);
+      const phone = String(
+        cust.phone || ord.customerPhone || ord.phone || ord.mobile || ""
+      ).trim();
+      const name = String(
+        cust.name || ord.customerName || ord.userId || ""
+      )
+        .trim()
+        .toLowerCase();
+
+      const uniqueKey = email || phone || name || `customer_${index}`;
+      keys.add(uniqueKey);
     });
     return keys.size;
-  }, [orders]);
+  }, [apiCustomersCount, orders]);
 
   const recentOrders = useMemo(() => orders.slice(0, 5), [orders]);
 
   const chartSeries = useMemo(() => {
-    const fallbackBars = [
-      { label: "Mon", value: 4500 },
-      { label: "Tue", value: 8200 },
-      { label: "Wed", value: 6400 },
-      { label: "Thu", value: 11800 },
-      { label: "Fri", value: 9500 },
-      { label: "Sat", value: 14200 },
-      { label: "Sun", value: 10900 },
-    ];
+    if (orders.length === 0) {
+      return [
+        { label: "Order 1", value: 0 },
+        { label: "Order 2", value: 0 },
+        { label: "Order 3", value: 0 },
+        { label: "Order 4", value: 0 },
+        { label: "Order 5", value: 0 },
+      ];
+    }
 
-    if (orders.length === 0) return fallbackBars;
-
-    const mapped = [...orders].reverse().slice(-7).map((ord, idx) => ({
-      label: `${getOrderDateLabel(ord, idx)} #${idx + 1}`,
-      value: getOrderAmount(ord),
-    }));
-
-    const hasPositiveRevenue = mapped.some((d) => d.value > 0);
-    return hasPositiveRevenue ? mapped : fallbackBars;
-  }, [orders]);
-
-  const isSampleCurve = useMemo(() => {
-    if (orders.length === 0) return true;
-    const realTotal = orders.reduce((acc, o) => acc + getOrderAmount(o), 0);
-    return realTotal <= 0;
+    return [...orders]
+      .reverse()
+      .slice(-7)
+      .map((ord, idx) => {
+        const isCancelled =
+          String(ord.status || "").trim().toLowerCase() === "cancelled";
+        return {
+          label: `${getOrderDateLabel(ord, idx)} #${idx + 1}`,
+          value: isCancelled ? 0 : getOrderAmount(ord),
+        };
+      });
   }, [orders]);
 
   const graphMeta = useMemo(() => {
@@ -231,12 +367,23 @@ const Dashboard = () => {
             Dashboard Overview
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-            ZD Mobile &amp; Accessories, Gomtipur — Live store metrics &amp;
+            ZD Mobile &amp; Accessories, Gomtipur — Live database metrics &amp;
             activity
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => fetchDashboardData({ showSpinner: true })}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-800 border border-gray-300 text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg transition cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${loading ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </button>
           <Link
             to="/admin/products/add"
             className="inline-flex items-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg shadow transition"
@@ -253,6 +400,13 @@ const Dashboard = () => {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-bold px-4 py-3 rounded-xl flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 shadow-sm">
@@ -264,7 +418,7 @@ const Dashboard = () => {
               <IndianRupee className="w-4 h-4" />
             </span>
           </div>
-          <p className="text-2xl font-black text-gray-900 mt-2">
+          <p className="text-2xl font-black text-gray-900 mt-2 tabular-nums">
             ₹{totalRevenue.toLocaleString("en-IN")}
           </p>
           <p className="text-xs text-gray-500 mt-1">
@@ -281,11 +435,11 @@ const Dashboard = () => {
               <ShoppingBag className="w-4 h-4" />
             </span>
           </div>
-          <p className="text-2xl font-black text-gray-900 mt-2">
+          <p className="text-2xl font-black text-gray-900 mt-2 tabular-nums">
             {orders.length}
           </p>
           <p className="text-xs text-gray-500 mt-1">
-            {uniqueCustomersCount} active customers
+            {activeCustomersCount} active customers
           </p>
         </div>
 
@@ -298,7 +452,7 @@ const Dashboard = () => {
               <TrendingUp className="w-4 h-4" />
             </span>
           </div>
-          <p className="text-2xl font-black text-gray-900 mt-2">
+          <p className="text-2xl font-black text-gray-900 mt-2 tabular-nums">
             {products.length}
           </p>
           <p className="text-xs text-gray-500 mt-1">
@@ -315,7 +469,7 @@ const Dashboard = () => {
               <AlertTriangle className="w-4 h-4" />
             </span>
           </div>
-          <p className="text-2xl font-black text-amber-600 mt-2">
+          <p className="text-2xl font-black text-amber-600 mt-2 tabular-nums">
             {lowStockProducts.length}
           </p>
           <p className="text-xs text-gray-500 mt-1">
@@ -335,9 +489,7 @@ const Dashboard = () => {
                 Order Value Trend
               </h2>
               <p className="text-xs text-gray-500">
-                {!isSampleCurve
-                  ? "Recent orders revenue curve (hover points for details)"
-                  : "Sample weekly sales curve (paid orders aate hi live update hoga)"}
+                Live orders revenue curve (hover points for details)
               </p>
             </div>
 
@@ -513,7 +665,9 @@ const Dashboard = () => {
 
               {categoryBreakdown.length === 0 && (
                 <p className="text-xs text-gray-500 py-6 text-center">
-                  Koi product data nahi mila.
+                  {loading
+                    ? "Category data load ho raha hai..."
+                    : "Koi product data nahi mila."}
                 </p>
               )}
             </div>
@@ -550,17 +704,28 @@ const Dashboard = () => {
 
         {recentOrders.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-500">
-            Abhi tak koi order place nahi hua hai.
+            {loading
+              ? "Orders load ho rahe hain..."
+              : "Abhi tak koi order place nahi hua hai."}
           </p>
         ) : (
           <div className="divide-y divide-gray-100">
             {recentOrders.map((ord, idx) => {
-              const ordId = ord.id || ord._id || `ord_${idx + 1}`;
+              const ordId = ord.orderNumber || ord.id || ord._id || `ord_${idx + 1}`;
               const custName =
-                ord.customer?.name || ord.customerName || "Store Customer";
+                ord.customerName ||
+                ord.customer?.name ||
+                ord.user?.name ||
+                "Store Customer";
               const amount = getOrderAmount(ord);
               const status = ord.status || "Pending";
-              const itemsCount = Array.isArray(ord.items) ? ord.items.length : 1;
+              const itemsCount = Array.isArray(ord.items)
+                ? ord.items.reduce(
+                    (sum, it) =>
+                      sum + Math.max(1, Math.floor(toSafeNumber(it?.qty ?? it?.quantity, 1) || 1)),
+                    0
+                  )
+                : 1;
 
               return (
                 <div
@@ -588,7 +753,7 @@ const Dashboard = () => {
                     >
                       {status}
                     </span>
-                    <span className="text-sm font-black text-gray-900 min-w-[76px] text-right">
+                    <span className="text-sm font-black text-gray-900 min-w-[76px] text-right tabular-nums">
                       ₹{amount.toLocaleString("en-IN")}
                     </span>
                   </div>

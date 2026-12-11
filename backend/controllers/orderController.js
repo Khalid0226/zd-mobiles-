@@ -8,12 +8,49 @@ const toNonNegNumber = (val, fallback = 0) => {
 
 const normalizePhone = (phone = "") => String(phone || "").replace(/\D/g, "");
 
+const ALLOWED_ORDER_STATUSES = [
+  "Pending",
+  "Confirmed",
+  "Shipped",
+  "Out for Delivery",
+  "Ready for Pickup",
+  "Delivered",
+  "Cancelled",
+];
+
 const formatOrderResponse = (ord) => {
   const obj = ord.toObject ? ord.toObject() : ord;
+  const trackingNumber = String(
+    obj.trackingNumber || obj.trackingNo || ""
+  ).trim();
+  const courierPartner = String(
+    obj.courierPartner || obj.courierName || obj.courier || ""
+  ).trim();
+
+  const formattedItems = Array.isArray(obj.items)
+    ? obj.items.map((it) => {
+        const qty = Math.max(1, Math.floor(toNonNegNumber(it?.qty, 1)));
+        const price = toNonNegNumber(it?.price, 0);
+        const lineTotal =
+          it?.lineTotal !== undefined
+            ? toNonNegNumber(it.lineTotal, price * qty)
+            : price * qty;
+        return {
+          ...it,
+          qty,
+          price,
+          lineTotal,
+        };
+      })
+    : [];
+
   return {
     ...obj,
+    items: formattedItems,
     id: obj.orderNumber || String(obj._id),
     total: toNonNegNumber(obj.totalAmount, 0),
+    trackingNumber,
+    courierPartner,
   };
 };
 
@@ -57,16 +94,27 @@ export const createOrder = async (req, res) => {
         price,
         toNonNegNumber(item.mrp ?? item.originalPrice, price)
       );
+      const lineTotal = price * qty;
+      const variant = String(
+        item.variant || item.storage || item.ram || item.selectedVariant || ""
+      ).trim();
+      const color = String(
+        item.color || item.colour || item.selectedColor || ""
+      ).trim();
+
       return {
         productId: String(
           item.productId || item._id || item.id || `item_${idx + 1}`
         ),
         title: String(item.title || item.name || "Store Item").trim(),
         brand: String(item.brand || "ZD Mobile").trim(),
+        variant,
+        color,
         image: String(item.image || ""),
         qty,
         price,
         mrp,
+        lineTotal,
       };
     });
 
@@ -75,7 +123,7 @@ export const createOrder = async (req, res) => {
       0
     );
     const computedSubtotal = normalizedItems.reduce(
-      (sum, it) => sum + it.price * it.qty,
+      (sum, it) => sum + it.lineTotal,
       0
     );
     const computedMrpTotal = normalizedItems.reduce(
@@ -83,29 +131,13 @@ export const createOrder = async (req, res) => {
       0
     );
 
-    const subtotal =
-      body.subtotal !== undefined
-        ? toNonNegNumber(body.subtotal, computedSubtotal)
-        : computedSubtotal;
-    const mrpTotal =
-      body.mrpTotal !== undefined
-        ? toNonNegNumber(body.mrpTotal, computedMrpTotal)
-        : computedMrpTotal;
-    const itemDiscount =
-      body.itemDiscount !== undefined
-        ? toNonNegNumber(body.itemDiscount, Math.max(0, mrpTotal - subtotal))
-        : Math.max(0, mrpTotal - subtotal);
+    const subtotal = computedSubtotal;
+    const mrpTotal = computedMrpTotal;
+    const itemDiscount = Math.max(0, mrpTotal - subtotal);
     const couponDiscount = toNonNegNumber(body.couponDiscount, 0);
     const deliveryFee = toNonNegNumber(body.deliveryFee, 0);
-    const totalAmount =
-      body.totalAmount !== undefined || body.total !== undefined
-        ? toNonNegNumber(body.totalAmount ?? body.total, 0)
-        : Math.max(0, subtotal - couponDiscount + deliveryFee);
-
-    const totalSavings =
-      body.totalSavings !== undefined
-        ? toNonNegNumber(body.totalSavings, itemDiscount + couponDiscount)
-        : itemDiscount + couponDiscount;
+    const totalAmount = Math.max(0, subtotal - couponDiscount + deliveryFee);
+    const totalSavings = itemDiscount + couponDiscount;
 
     const cleanPincode =
       String(body.pincode ?? req.user?.pincode ?? "380021")
@@ -148,7 +180,7 @@ export const createOrder = async (req, res) => {
       ).trim(),
       upiId: String(body.upiId || "").trim(),
       items: normalizedItems,
-      totalItems: toNonNegNumber(body.totalItems, computedItemsCount),
+      totalItems: computedItemsCount,
       mrpTotal,
       itemDiscount,
       subtotal,
@@ -158,6 +190,10 @@ export const createOrder = async (req, res) => {
       deliveryFee,
       totalAmount,
       status: "Confirmed",
+      trackingNumber: String(body.trackingNumber || body.trackingNo || "").trim(),
+      courierPartner: String(
+        body.courierPartner || body.courierName || body.courier || ""
+      ).trim(),
     });
 
     return res.status(201).json({
@@ -228,16 +264,17 @@ export const getAllOrders = async (req, res) => {
 // PATCH /api/orders/:id/status (Admin & Customer Cancel)
 export const updateOrderStatus = async (req, res) => {
   try {
-    const { status, cancelReason } = req.body || {};
-    const allowedStatuses = [
-      "Pending",
-      "Confirmed",
-      "Ready for Pickup",
-      "Delivered",
-      "Cancelled",
-    ];
+    const {
+      status,
+      cancelReason,
+      trackingNumber,
+      trackingNo,
+      courierPartner,
+      courierName,
+      courier,
+    } = req.body || {};
 
-    if (!allowedStatuses.includes(status)) {
+    if (!ALLOWED_ORDER_STATUSES.includes(status)) {
       return res.status(400).json({
         ok: false,
         message: "Invalid order status",
@@ -296,6 +333,20 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
+    const cleanTracking = String(
+      trackingNumber ?? trackingNo ?? ""
+    ).trim();
+    const cleanCourier = String(
+      courierPartner ?? courierName ?? courier ?? ""
+    ).trim();
+
+    if (isAdmin && status === "Out for Delivery" && !cleanTracking) {
+      return res.status(400).json({
+        ok: false,
+        message: "Out for Delivery ke liye tracking number zaroori hai",
+      });
+    }
+
     const cleanReason =
       typeof cancelReason === "string" ? cancelReason.trim().slice(0, 300) : "";
 
@@ -307,6 +358,18 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     order.status = status;
+
+    if (status === "Out for Delivery") {
+      order.trackingNumber = cleanTracking;
+      if (cleanCourier) {
+        order.courierPartner = cleanCourier;
+      }
+    } else if (cleanTracking) {
+      order.trackingNumber = cleanTracking;
+      if (cleanCourier) {
+        order.courierPartner = cleanCourier;
+      }
+    }
 
     if (status === "Cancelled") {
       if (cleanReason) {

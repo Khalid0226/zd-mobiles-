@@ -26,6 +26,28 @@ import AdminAddProduct from "./pages/admin/pages/AddProduct";
 import AdminOrders from "./pages/admin/pages/Orders";
 import AdminCustomers from "./pages/admin/pages/Customers";
 
+const getItemPrice = (item) =>
+  Number(item?.price ?? item?.sellingPrice ?? item?.offerPrice ?? 0) || 0;
+
+const getVariantKeyPart = (item) => {
+  const parts = [
+    item?.variant || item?.storage || item?.ram || item?.selectedVariant,
+    item?.color || item?.colour || item?.selectedColor,
+  ]
+    .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+    .filter(Boolean);
+  return parts.join("|");
+};
+
+const getCartLineKey = (item) => {
+  if (item?._lineKey) return String(item._lineKey);
+  if (item?.lineKey) return String(item.lineKey);
+  const id = String(item?.productId || item?._id || "");
+  const variant = getVariantKeyPart(item);
+  const price = getItemPrice(item);
+  return `${id}__${variant}__${price}`;
+};
+
 const SessionLoadingScreen = () => (
   <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
     <p className="text-xs sm:text-sm font-bold text-gray-600">
@@ -84,7 +106,12 @@ const AppContent = () => {
   const [cart, setCart] = useState(() => {
     try {
       const saved = localStorage.getItem("zd_cart");
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map((item) => ({
+        ...item,
+        _lineKey: getCartLineKey(item),
+      }));
     } catch {
       return [];
     }
@@ -143,32 +170,45 @@ const AppContent = () => {
 
   const handleAddToCart = (product, qty = 1) => {
     const addQty = Math.max(1, Number(qty) || 1);
+    const lineKey = getCartLineKey(product);
 
     setCart((prev) => {
-      const exists = prev.find((item) => item._id === product._id);
+      const exists = prev.some((item) => getCartLineKey(item) === lineKey);
       if (exists) {
         return prev.map((item) =>
-          item._id === product._id ? { ...item, qty: item.qty + addQty } : item
+          getCartLineKey(item) === lineKey
+            ? { ...item, _lineKey: lineKey, qty: Number(item.qty || 1) + addQty }
+            : item
         );
       }
-      return [...prev, { ...product, qty: addQty }];
+      return [...prev, { ...product, _lineKey: lineKey, qty: addQty }];
     });
   };
 
-  const handleUpdateQty = (productId, nextQty) => {
+  const handleUpdateQty = (targetKey, nextQty) => {
     if (nextQty <= 0) {
-      setCart((prev) => prev.filter((item) => item._id !== productId));
+      setCart((prev) =>
+        prev.filter(
+          (item) => getCartLineKey(item) !== targetKey && item._id !== targetKey
+        )
+      );
       return;
     }
     setCart((prev) =>
       prev.map((item) =>
-        item._id === productId ? { ...item, qty: nextQty } : item
+        getCartLineKey(item) === targetKey || item._id === targetKey
+          ? { ...item, qty: nextQty }
+          : item
       )
     );
   };
 
-  const handleRemoveItem = (productId) => {
-    setCart((prev) => prev.filter((item) => item._id !== productId));
+  const handleRemoveItem = (targetKey) => {
+    setCart((prev) =>
+      prev.filter(
+        (item) => getCartLineKey(item) !== targetKey && item._id !== targetKey
+      )
+    );
   };
 
   const handleClearCart = () => {
@@ -201,7 +241,7 @@ const AppContent = () => {
     }
   };
 
-  const totalCartItems = cart.reduce((acc, item) => acc + item.qty, 0);
+  const totalCartItems = cart.reduce((acc, item) => acc + Number(item.qty || 1), 0);
   const isAdminUser = String(user?.role || "").toLowerCase() === "admin";
 
   if (isAdminRoute) {
@@ -265,6 +305,7 @@ const AppContent = () => {
               <CustomerRoute user={user} checkingAuth={checkingAuth}>
                 <Cart
                   cart={cart}
+                  user={user}
                   onAddToCart={handleAddToCart}
                   onUpdateQty={handleUpdateQty}
                   onRemoveItem={handleRemoveItem}

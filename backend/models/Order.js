@@ -16,6 +16,16 @@ const orderItemSchema = new mongoose.Schema(
       default: "ZD Mobile",
       trim: true,
     },
+    variant: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    color: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     image: {
       type: String,
       default: "",
@@ -35,6 +45,12 @@ const orderItemSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+    lineTotal: {
+      type: Number,
+      required: true,
+      min: 0,
+      default: 0,
     },
   },
   { _id: false }
@@ -186,11 +202,23 @@ const orderSchema = new mongoose.Schema(
       enum: [
         "Pending",
         "Confirmed",
+        "Shipped",
+        "Out for Delivery",
         "Ready for Pickup",
         "Delivered",
         "Cancelled",
       ],
       default: "Confirmed",
+    },
+    trackingNumber: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    courierPartner: {
+      type: String,
+      default: "",
+      trim: true,
     },
     cancelReason: {
       type: String,
