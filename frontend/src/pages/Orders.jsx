@@ -133,8 +133,11 @@ const normalizeOrder = (raw, idx = 0) => {
     ? raw.items.map((item, itemIdx) => ({
         ...item,
         _id: item?._id || item?.productId || `it_${itemIdx}`,
+        productId: item?.productId || item?._id || "",
         title: item?.title || item?.name || "Store Item",
         brand: item?.brand || "ZD Mobile",
+        variant: String(item?.variant || "").trim(),
+        color: String(item?.color || "").trim(),
         image: item?.image || "",
         qty: Math.max(
           1,
@@ -193,7 +196,7 @@ const getActiveStepIndex = (status) => {
   return 0;
 };
 
-const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
+const Orders = ({ orders = [], onReorder, onCancelOrder, onRefreshOrders }) => {
   const navigate = useNavigate();
   const [backendOrders, setBackendOrders] = useState([]);
   const [hasFetchedBackend, setHasFetchedBackend] = useState(false);
@@ -445,6 +448,9 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
 
       if (onCancelOrder) {
         onCancelOrder(orderId, savedReason);
+      }
+      if (typeof onRefreshOrders === "function") {
+        onRefreshOrders();
       }
 
       setPendingCancelPayload(null);
@@ -865,13 +871,14 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                           toSafeNumber(item.price, 0)
                         );
                         const lineTotal = unitPrice * qty;
+                        const itemTargetId = item.productId || item._id;
                         return (
                           <div
                             key={`${orderCardKey}-item-${item._id || item.productId || "it"}-${idx}`}
                             className="flex items-center gap-3.5 border border-gray-200/80 rounded-xl p-3 bg-gray-50/60 hover:bg-white transition"
                           >
                             <Link
-                              to={`/product/${item._id}`}
+                              to={`/product/${itemTargetId}`}
                               className="w-16 h-16 sm:w-20 sm:h-20 bg-white rounded-xl p-1.5 border border-gray-200 flex items-center justify-center shrink-0"
                             >
                               <img
@@ -886,11 +893,18 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                                 {item.brand || "ZD Mobile"}
                               </span>
                               <Link
-                                to={`/product/${item._id}`}
+                                to={`/product/${itemTargetId}`}
                                 className="block text-xs sm:text-sm font-extrabold text-gray-900 hover:text-orange-600 truncate"
                               >
                                 {item.title}
                               </Link>
+                              {(item.color || item.variant) && (
+                                <p className="text-[11px] text-gray-600 font-semibold mt-0.5">
+                                  {[item.color, item.variant]
+                                    .filter(Boolean)
+                                    .join(" • ")}
+                                </p>
+                              )}
                               <p className="text-[11px] text-gray-500 mt-0.5">
                                 Unit Price: ₹
                                 {unitPrice.toLocaleString("en-IN")} &bull; Qty:{" "}

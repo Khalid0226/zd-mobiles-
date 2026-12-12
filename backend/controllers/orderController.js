@@ -42,6 +42,18 @@ const NON_CANCELLABLE_FOR_CUSTOMER = new Set([
   "canceled",
 ]);
 
+const toPlainItem = (item = {}) => {
+  const obj = item?.toObject ? item.toObject() : item;
+  return {
+    ...obj,
+    color: String(obj?.color || obj?.colour || obj?.selectedColor || "").trim(),
+    variant: String(
+      obj?.variant || obj?.storage || obj?.ram || obj?.selectedVariant || ""
+    ).trim(),
+    qty: Math.max(1, toNonNegInt(obj?.qty ?? obj?.quantity, 1)),
+  };
+};
+
 const formatOrderResponse = (ord) => {
   const obj = ord.toObject ? ord.toObject() : ord;
   const isPickup = obj.fulfillmentMode === "pickup";
@@ -89,12 +101,13 @@ const extractObjectIdString = (rawVal) => {
 };
 
 const findProductDocByItem = async (item = {}) => {
+  const plain = toPlainItem(item);
   const candidates = [
-    extractObjectIdString(item.productId),
-    extractObjectIdString(item._id),
-    extractObjectIdString(item.id),
-    extractObjectIdString(item.product?._id),
-    extractObjectIdString(item.product?.id),
+    extractObjectIdString(plain.productId),
+    extractObjectIdString(plain._id),
+    extractObjectIdString(plain.id),
+    extractObjectIdString(plain.product?._id),
+    extractObjectIdString(plain.product?.id),
   ].filter(Boolean);
 
   for (const cand of candidates) {
@@ -104,9 +117,13 @@ const findProductDocByItem = async (item = {}) => {
     }
   }
 
-  const cleanTitle = String(item.title || item.name || "").trim();
+  const cleanTitle = String(plain.title || plain.name || "").trim();
+  const cleanBrand = String(plain.brand || "").trim();
   if (cleanTitle) {
-    const byTitle = await Product.findOne({ title: cleanTitle });
+    const query = cleanBrand
+      ? { title: cleanTitle, brand: cleanBrand }
+      : { title: cleanTitle };
+    const byTitle = await Product.findOne(query);
     if (byTitle) return byTitle;
   }
 
@@ -154,6 +171,19 @@ const findMatchingColorIndex = (colorOptions = [], rawColor = "") => {
   });
 };
 
+const normalizeCompact = (s) =>
+  String(s || "")
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[+/|,()-]/g, "");
+
+const extractSpecTokens = (s) => {
+  const matches = String(s || "")
+    .toLowerCase()
+    .match(/\d+\s*(gb|tb|mb)/g);
+  return matches ? matches.map((m) => m.replace(/\s+/g, "")) : [];
+};
+
 const findMatchingRamRomIndex = (ramRomList = [], rawVariantLabel = "") => {
   const target = String(rawVariantLabel || "")
     .trim()
@@ -161,12 +191,6 @@ const findMatchingRamRomIndex = (ramRomList = [], rawVariantLabel = "") => {
   if (!target || !Array.isArray(ramRomList) || ramRomList.length === 0) {
     return -1;
   }
-
-  const normalizeCompact = (s) =>
-    String(s || "")
-      .toLowerCase()
-      .replace(/\s+/g, "")
-      .replace(/[+/|,()-]/g, "");
 
   const targetCompact = normalizeCompact(target);
 
@@ -179,10 +203,24 @@ const findMatchingRamRomIndex = (ramRomList = [], rawVariantLabel = "") => {
   });
   if (exactIdx !== -1) return exactIdx;
 
-  return ramRomList.findIndex((opt) => {
+  const partialIdx = ramRomList.findIndex((opt) => {
     const lbl = getRamRomLabel(opt).toLowerCase();
     return lbl && (target.includes(lbl) || lbl.includes(target));
   });
+  if (partialIdx !== -1) return partialIdx;
+
+  const targetTokens = extractSpecTokens(target);
+  if (targetTokens.length > 0) {
+    return ramRomList.findIndex((opt) => {
+      const optTokens = extractSpecTokens(getRamRomLabel(opt));
+      return (
+        optTokens.length > 0 &&
+        targetTokens.every((tok) => optTokens.includes(tok))
+      );
+    });
+  }
+
+  return -1;
 };
 
 const syncVariantInStockFlags = (productDoc) => {
@@ -295,23 +333,59 @@ const computeServerCouponDiscount = (rawCode = "", subtotal = 0) => {
   return { couponCode: "", couponDiscount: 0 };
 };
 
+const applyStockDeltaToProduct = (prod, entry, direction) => {
+  const plain = toPlainItem(entry);
+  const qty = Math.max(1, toNonNegInt(plain?.qty, 1));
+  const delta = direction * qty;
+
+  const cIdx = findMatchingColorIndex(prod.colorOptions, plain?.color);
+  const colObj = cIdx !== -1 ? prod.colorOptions[cIdx] : null;
+  const ramList = Array.isArray(colObj?.ramRomOptions)
+    ? colObj.ramRomOptions
+    : [];
+  const rIdx = findMatchingRamRomIndex(ramList, plain?.variant);
+
+  if (cIdx !== -1 && rIdx !== -1) {
+    const nextRStock = Math.max(0, toNonNegInt(ramList[rIdx].stock, 0) + delta);
+    ramList[rIdx].stock = nextRStock;
+    ramList[rIdx].inStock = nextRStock > 0;
+    return { mode: "ramRom", qty };
+  }
+
+  if (cIdx !== -1) {
+    colObj.stock = Math.max(0, toNonNegInt(colObj.stock, 0) + delta);
+    return { mode: "color", qty };
+  }
+
+  const vIdx = findMatchingRamRomIndex(prod.variants, plain?.variant);
+  if (vIdx !== -1) {
+    const nextVStock = Math.max(
+      0,
+      toNonNegInt(prod.variants[vIdx].stock, 0) + delta
+    );
+    prod.variants[vIdx].stock = nextVStock;
+    prod.variants[vIdx].inStock = nextVStock > 0;
+    return { mode: "variant", qty };
+  }
+
+  return { mode: "direct", qty };
+};
+
 const deductStockForItems = async (normalizedItems) => {
   const groupedByProduct = new Map();
 
   for (const item of normalizedItems) {
-    const docKey = String(item?._resolvedDocId || "").trim();
+    const plain = toPlainItem(item);
+    const docKey = String(plain?._resolvedDocId || "").trim();
     if (!docKey || !mongoose.Types.ObjectId.isValid(docKey)) continue;
 
     if (!groupedByProduct.has(docKey)) {
       groupedByProduct.set(docKey, { totalQty: 0, entries: [] });
     }
     const bucket = groupedByProduct.get(docKey);
-    const qty = Math.max(1, toNonNegInt(item.qty, 1));
+    const qty = Math.max(1, toNonNegInt(plain.qty, 1));
     bucket.totalQty += qty;
-    bucket.entries.push({
-      ...item,
-      qty,
-    });
+    bucket.entries.push({ ...plain, qty });
   }
 
   const loadedProducts = new Map();
@@ -396,10 +470,7 @@ const deductStockForItems = async (normalizedItems) => {
     loadedProducts.set(docKey, {
       prod,
       currentTotalStock,
-      perRamRomRequested,
-      perColorRequested,
-      perTopVariantRequested,
-      directProductRequested,
+      entries: bucket.entries,
       prevStock: toNonNegInt(prod.stock, 0),
       prevVariants: prod.variants
         ? JSON.parse(JSON.stringify(prod.variants))
@@ -413,64 +484,24 @@ const deductStockForItems = async (normalizedItems) => {
   const savedSnapshots = [];
   try {
     for (const [, state] of loadedProducts.entries()) {
-      const {
-        prod,
-        currentTotalStock,
-        perRamRomRequested,
-        perColorRequested,
-        perTopVariantRequested,
-        directProductRequested,
-      } = state;
-
+      const { prod, currentTotalStock, entries } = state;
       let touchedStructuredStock = false;
+      let directDeductQty = 0;
 
-      if (perRamRomRequested.size > 0) {
-        touchedStructuredStock = true;
-        for (const [key, reqQty] of perRamRomRequested.entries()) {
-          const [cStr, rStr] = key.split(":");
-          const cIdx = Number(cStr);
-          const rIdx = Number(rStr);
-          const ramOpt = prod.colorOptions?.[cIdx]?.ramRomOptions?.[rIdx];
-          if (ramOpt) {
-            const nextRStock = Math.max(
-              0,
-              toNonNegInt(ramOpt.stock, 0) - reqQty
-            );
-            ramOpt.stock = nextRStock;
-            ramOpt.inStock = nextRStock > 0;
-          }
-        }
-      }
-
-      if (perColorRequested.size > 0) {
-        touchedStructuredStock = true;
-        for (const [cStr, reqQty] of perColorRequested.entries()) {
-          const cIdx = Number(cStr);
-          const colObj = prod.colorOptions?.[cIdx];
-          if (colObj) {
-            colObj.stock = Math.max(0, toNonNegInt(colObj.stock, 0) - reqQty);
-          }
-        }
-      }
-
-      if (perTopVariantRequested.size > 0) {
-        touchedStructuredStock = true;
-        for (const [vStr, reqQty] of perTopVariantRequested.entries()) {
-          const vIdx = Number(vStr);
-          const vObj = prod.variants?.[vIdx];
-          if (vObj) {
-            const nextVStock = Math.max(0, toNonNegInt(vObj.stock, 0) - reqQty);
-            vObj.stock = nextVStock;
-            vObj.inStock = nextVStock > 0;
-          }
+      for (const entry of entries) {
+        const res = applyStockDeltaToProduct(prod, entry, -1);
+        if (res.mode === "direct") {
+          directDeductQty += res.qty;
+        } else {
+          touchedStructuredStock = true;
         }
       }
 
       if (touchedStructuredStock) {
         prod.stock = computeProductAvailableStock(prod);
         syncVariantInStockFlags(prod);
-      } else if (directProductRequested > 0) {
-        prod.stock = Math.max(0, currentTotalStock - directProductRequested);
+      } else if (directDeductQty > 0) {
+        prod.stock = Math.max(0, currentTotalStock - directDeductQty);
         syncVariantInStockFlags(prod);
       }
 
@@ -505,16 +536,24 @@ const restoreStockForOrder = async (orderDoc) => {
 
   const groupedByProduct = new Map();
 
-  for (const item of items) {
-    const prod = await findProductDocByItem(item);
-    if (!prod) continue;
+  for (const rawItem of items) {
+    const plain = toPlainItem(rawItem);
+    const prod = await findProductDocByItem(plain);
+    if (!prod) {
+      console.warn(
+        `[restoreStockForOrder] Product not found for item: ${String(
+          plain?.title || plain?.productId || "unknown"
+        )}`
+      );
+      continue;
+    }
 
     const docKey = String(prod._id);
-    const qty = Math.max(1, toNonNegInt(item?.qty, 1));
+    const qty = Math.max(1, toNonNegInt(plain?.qty, 1));
     if (!groupedByProduct.has(docKey)) {
       groupedByProduct.set(docKey, { prod, entries: [] });
     }
-    groupedByProduct.get(docKey).entries.push({ ...item, qty });
+    groupedByProduct.get(docKey).entries.push({ ...plain, qty });
   }
 
   for (const [, bucket] of groupedByProduct.entries()) {
@@ -523,32 +562,11 @@ const restoreStockForOrder = async (orderDoc) => {
     let directRestoreQty = 0;
 
     for (const entry of entries) {
-      const cIdx = findMatchingColorIndex(prod.colorOptions, entry.color);
-      const colObj = cIdx !== -1 ? prod.colorOptions[cIdx] : null;
-      const ramList = Array.isArray(colObj?.ramRomOptions)
-        ? colObj.ramRomOptions
-        : [];
-      const rIdx = findMatchingRamRomIndex(ramList, entry.variant);
-
-      if (cIdx !== -1 && rIdx !== -1 && hasExplicitStock(ramList[rIdx])) {
-        touchedStructuredStock = true;
-        const nextRStock = toNonNegInt(ramList[rIdx].stock, 0) + entry.qty;
-        ramList[rIdx].stock = nextRStock;
-        ramList[rIdx].inStock = nextRStock > 0;
-      } else if (cIdx !== -1 && hasExplicitStock(colObj)) {
-        touchedStructuredStock = true;
-        colObj.stock = toNonNegInt(colObj.stock, 0) + entry.qty;
+      const res = applyStockDeltaToProduct(prod, entry, +1);
+      if (res.mode === "direct") {
+        directRestoreQty += res.qty;
       } else {
-        const vIdx = findMatchingRamRomIndex(prod.variants, entry.variant);
-        if (vIdx !== -1 && hasExplicitStock(prod.variants[vIdx])) {
-          touchedStructuredStock = true;
-          const nextVStock =
-            toNonNegInt(prod.variants[vIdx].stock, 0) + entry.qty;
-          prod.variants[vIdx].stock = nextVStock;
-          prod.variants[vIdx].inStock = nextVStock > 0;
-        } else {
-          directRestoreQty += entry.qty;
-        }
+        touchedStructuredStock = true;
       }
     }
 
@@ -925,17 +943,18 @@ export const updateOrderStatus = async (req, res) => {
 
     const prevStatus = String(order.status || "");
     const prevStatusLower = prevStatus.toLowerCase().trim();
+    const nextStatusLower = String(status || "").toLowerCase().trim();
     const wasAlreadyCancelled = prevStatusLower === "cancelled";
     const wasAlreadyDelivered = prevStatusLower === "delivered";
 
-    if (wasAlreadyCancelled && String(status).toLowerCase() !== "cancelled") {
+    if (wasAlreadyCancelled && nextStatusLower !== "cancelled") {
       return res.status(400).json({
         ok: false,
         message: "Cancelled order ka status dubara change nahi ho sakta",
       });
     }
 
-    if (wasAlreadyDelivered && String(status).toLowerCase() !== "delivered") {
+    if (wasAlreadyDelivered && nextStatusLower !== "delivered") {
       return res.status(400).json({
         ok: false,
         message: "Delivered order ka status change nahi ho sakta",

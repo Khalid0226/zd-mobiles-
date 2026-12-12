@@ -475,25 +475,13 @@ const extractProductsList = (data) => {
   return [];
 };
 
-const readCachedCatalog = () => {
+const syncCatalogCache = (list = []) => {
   try {
-    const homeRaw = sessionStorage.getItem("zd_home_products_cache_v1");
-    const shopRaw = sessionStorage.getItem("zd_shop_products_cache_v1");
-    const homeList = homeRaw ? JSON.parse(homeRaw) : [];
-    const shopList = shopRaw ? JSON.parse(shopRaw) : [];
-    const merged = [
-      ...(Array.isArray(homeList) ? homeList : []),
-      ...(Array.isArray(shopList) ? shopList : []),
-    ];
-    const seen = new Set();
-    return merged.filter((item) => {
-      const key = String(item?._id || item?.id || "");
-      if (!key || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    const serialized = JSON.stringify(Array.isArray(list) ? list : []);
+    sessionStorage.setItem("zd_home_products_cache_v1", serialized);
+    sessionStorage.setItem("zd_shop_products_cache_v1", serialized);
   } catch {
-    return [];
+    // Ignore storage quota errors
   }
 };
 
@@ -502,46 +490,37 @@ const ProductDetail = ({ onAddToCart }) => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const initialList = useMemo(() => readCachedCatalog(), []);
-  const [catalog, setCatalog] = useState(initialList);
-  const [product, setProduct] = useState(() => {
-    if (location.state?.product) return location.state.product;
-    return (
-      initialList.find((item) => String(item._id || item.id) === String(id)) ||
-      null
-    );
-  });
-  const [loadingProduct, setLoadingProduct] = useState(!product);
+  const [catalog, setCatalog] = useState([]);
+  const [product, setProduct] = useState(() => location.state?.product || null);
+  const [loadingProduct, setLoadingProduct] = useState(!location.state?.product);
 
   useEffect(() => {
     let active = true;
-
-    const cachedMatch =
-      location.state?.product ||
-      catalog.find((item) => String(item._id || item.id) === String(id)) ||
-      null;
-
-    if (cachedMatch) {
-      setProduct(cachedMatch);
-      setLoadingProduct(false);
-    } else {
-      setLoadingProduct(true);
-    }
+    setLoadingProduct((prev) => (product ? prev : true));
 
     const fetchLiveProduct = async () => {
       try {
-        const { data } = await api.get("/products");
+        const { data } = await api.get("/products", {
+          params: { _t: Date.now() },
+        });
         const list = extractProductsList(data);
 
         if (!active) return;
         setCatalog(list);
+        syncCatalogCache(list);
+
         const found = list.find(
           (item) => String(item._id || item.id) === String(id)
         );
         if (found) {
           setProduct(found);
-        } else if (!location.state?.product) {
-          setProduct(null);
+        } else {
+          const singleRes = await api.get(`/products/${id}`, {
+            params: { _t: Date.now() },
+          });
+          if (!active) return;
+          const singleProd = singleRes?.data?.product || singleRes?.data || null;
+          setProduct(singleProd && (singleProd._id || singleProd.id) ? singleProd : null);
         }
       } catch {
         // Keep current product state if request fails
@@ -555,7 +534,7 @@ const ProductDetail = ({ onAddToCart }) => {
     return () => {
       active = false;
     };
-  }, [id, location.state]);
+  }, [id]);
 
   const colorItems = useMemo(
     () => getNormalizedColorItems(product),
@@ -582,13 +561,32 @@ const ProductDetail = ({ onAddToCart }) => {
     Math.floor(parseStrictNumber(product?.stock, 0))
   );
 
-  const [selectedColor, setSelectedColor] = useState(
-    () => productColors[0] || ""
-  );
+  const [selectedColor, setSelectedColor] = useState("");
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
   const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [addedToast, setAddedToast] = useState(false);
+
+  useEffect(() => {
+    if (!productColors.length) {
+      setSelectedColor("");
+      return;
+    }
+    setSelectedColor((prev) => {
+      const match = productColors.find(
+        (c) => c.toLowerCase() === String(prev || "").toLowerCase()
+      );
+      return match || productColors[0];
+    });
+  }, [id, productColors]);
+
+  useEffect(() => {
+    setSelectedImage(0);
+    setQuantity(1);
+    setIsZooming(false);
+    setZoomOrigin({ x: 50, y: 50 });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [id]);
 
   const activeColorObj = useMemo(() => {
     if (!colorItems.length) return null;
@@ -645,16 +643,6 @@ const ProductDetail = ({ onAddToCart }) => {
   const maxAllowedQty = isOutOfStock
     ? 0
     : Math.max(1, Math.min(10, availableStockForSelection));
-
-  useEffect(() => {
-    setSelectedColor(productColors[0] || "");
-    setSelectedVariantIdx(0);
-    setSelectedImage(0);
-    setQuantity(1);
-    setIsZooming(false);
-    setZoomOrigin({ x: 50, y: 50 });
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, [id, productColors]);
 
   useEffect(() => {
     if (selectedVariantIdx >= productVariants.length) {
@@ -933,7 +921,6 @@ const ProductDetail = ({ onAddToCart }) => {
   return (
     <div className="bg-gray-100 min-h-screen py-6 sm:py-8">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
-        {/* Top Back Button + Desktop Breadcrumb */}
         <div className="flex items-center justify-between gap-3 mb-4 text-xs sm:text-sm text-gray-600">
           <button
             type="button"
@@ -965,9 +952,7 @@ const ProductDetail = ({ onAddToCart }) => {
           </nav>
         </div>
 
-        {/* Main Product Box */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-7 relative">
-          {/* Left: Image & Thumbnails */}
           <div className="lg:col-span-5 flex flex-col-reverse sm:flex-row gap-3.5 relative">
             {gallery.length > 1 && (
               <div className="flex sm:flex-col gap-2.5 overflow-x-auto sm:overflow-y-auto sm:max-h-[430px] pr-1">
@@ -1022,7 +1007,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 </span>
               )}
 
-              {/* Subtle lens box on main image during desktop hover zoom */}
               {isZooming && activeImageSrc && (
                 <div
                   style={{
@@ -1061,7 +1045,6 @@ const ProductDetail = ({ onAddToCart }) => {
             </div>
           </div>
 
-          {/* Right 7 Columns: Product Info + Purchase Card */}
           <div className="lg:col-span-7 grid grid-cols-1 lg:grid-cols-7 gap-7 relative">
             {isZooming && activeImageSrc && (
               <div
@@ -1088,7 +1071,6 @@ const ProductDetail = ({ onAddToCart }) => {
               </div>
             )}
 
-            {/* Middle: Product Info & Selectors */}
             <div className="lg:col-span-4 min-w-0 space-y-4">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
@@ -1108,7 +1090,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 )}
               </div>
 
-              {/* Rating */}
               {(ratingVal > 0 || reviewsCountVal > 0) && (
                 <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
                   {ratingVal > 0 && (
@@ -1125,7 +1106,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 </div>
               )}
 
-              {/* Price */}
               <div className="space-y-1">
                 <div className="flex items-baseline gap-2.5">
                   <span className="text-2xl sm:text-3xl font-black text-gray-900 tabular-nums">
@@ -1142,7 +1122,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 </p>
               </div>
 
-              {/* Colour Selector */}
               {colorItems.length > 0 && (
                 <div className="space-y-2 pt-1">
                   <p className="text-sm font-medium text-gray-900">
@@ -1198,7 +1177,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 </div>
               )}
 
-              {/* RAM & Storage / Variant Selector */}
               {productVariants.length > 0 && (
                 <div className="space-y-2 pt-1">
                   <p className="text-sm font-medium text-gray-900">
@@ -1267,7 +1245,6 @@ const ProductDetail = ({ onAddToCart }) => {
                 </div>
               )}
 
-              {/* Key Highlights */}
               {highlightsList.length > 0 && (
                 <div className="pt-2 border-t border-gray-100 space-y-1.5">
                   <p className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
@@ -1288,7 +1265,6 @@ const ProductDetail = ({ onAddToCart }) => {
               )}
             </div>
 
-            {/* Right: Purchase Action Card */}
             <div className="lg:col-span-3">
               <div className="border border-gray-200 rounded-xl p-4 sm:p-5 bg-gray-50/60 space-y-4 sticky top-20">
                 <div className="text-lg font-black text-gray-900 tabular-nums">
@@ -1311,7 +1287,6 @@ const ProductDetail = ({ onAddToCart }) => {
                     : `In Stock (${availableStockForSelection} available)`}
                 </div>
 
-                {/* Quantity Selector */}
                 <div className="flex items-center justify-between text-xs font-semibold text-gray-700">
                   <span>Quantity:</span>
                   <div className="inline-flex items-center border border-gray-300 rounded-md bg-white">
@@ -1349,7 +1324,6 @@ const ProductDetail = ({ onAddToCart }) => {
                   </p>
                 )}
 
-                {/* Buttons */}
                 <div className="space-y-2.5 pt-1">
                   <button
                     type="button"
@@ -1378,7 +1352,6 @@ const ProductDetail = ({ onAddToCart }) => {
                   </p>
                 )}
 
-                {/* Store & Delivery Info */}
                 <div className="border-t border-gray-200 pt-3.5 space-y-2.5 text-xs text-gray-600">
                   <div className="flex items-start gap-2">
                     <Store className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
@@ -1407,7 +1380,6 @@ const ProductDetail = ({ onAddToCart }) => {
           </div>
         </div>
 
-        {/* Product Description & Complete Specifications */}
         <section className="mt-6 bg-white rounded-xl border border-gray-200 shadow-sm p-4 sm:p-7 space-y-6">
           <div>
             <h2 className="text-lg sm:text-xl font-black text-gray-900 mb-2">
@@ -1448,7 +1420,6 @@ const ProductDetail = ({ onAddToCart }) => {
           )}
         </section>
 
-        {/* Related Products */}
         {relatedProducts.length > 0 && (
           <section className="mt-10">
             <h2 className="text-lg sm:text-xl font-black text-gray-900 mb-4">

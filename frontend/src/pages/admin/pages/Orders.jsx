@@ -744,7 +744,6 @@ const Orders = () => {
 
   return (
     <div className="space-y-5">
-      {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
@@ -776,7 +775,6 @@ const Orders = () => {
         </div>
       </div>
 
-      {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
           <div className="flex items-center justify-between">
@@ -835,9 +833,7 @@ const Orders = () => {
         </div>
       </div>
 
-      {/* Main Orders Container */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 sm:p-6 space-y-5">
-        {/* Filter & Search Bar */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-gray-100">
           <div>
             <h2 className="text-base sm:text-lg font-extrabold text-gray-900">
@@ -876,7 +872,6 @@ const Orders = () => {
           </div>
         </div>
 
-        {/* Orders List */}
         {loading && filteredOrders.length === 0 ? (
           <p className="py-10 text-center text-sm font-semibold text-gray-500">
             Orders load ho rahe hain...
@@ -930,7 +925,6 @@ const Orders = () => {
                     }}
                     className="border border-gray-200 rounded-2xl bg-white hover:border-orange-300 hover:shadow-sm transition overflow-hidden cursor-pointer group"
                   >
-                    {/* Top Order Header Row */}
                     <div className="p-4 sm:p-5 bg-gray-50/80 group-hover:bg-orange-50/30 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition">
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -982,7 +976,6 @@ const Orders = () => {
                         </div>
                       </div>
 
-                      {/* Right Controls: Total + Status Selector + Quick Expand */}
                       <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3">
                         <div className="text-left lg:text-right">
                           <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
@@ -1035,7 +1028,6 @@ const Orders = () => {
                       </div>
                     </div>
 
-                    {/* Cancellation Reason Banner on Card */}
                     {isCancelled && (
                       <div className="mx-4 sm:mx-5 mt-3.5 px-3.5 py-2.5 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-900 flex items-start gap-2">
                         <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -1055,7 +1047,6 @@ const Orders = () => {
                       </div>
                     )}
 
-                    {/* Items Preview Strip */}
                     <div className="p-4 sm:px-5 space-y-2.5">
                       {items.map((item) => {
                         const specParts = [item.variant, item.color].filter(
@@ -1127,7 +1118,6 @@ const Orders = () => {
                       })}
                     </div>
 
-                    {/* Inline Quick Metadata Strip */}
                     {isExpanded && (
                       <div
                         onClick={(e) => e.stopPropagation()}
@@ -1190,7 +1180,6 @@ const Orders = () => {
         )}
       </div>
 
-      {/* Fixed Centered Detail Modal (Scroll-Locked) */}
       {activeOrder && (
         <div
           onClick={() => setSelectedOrderId(null)}
@@ -1200,7 +1189,6 @@ const Orders = () => {
             onClick={(e) => e.stopPropagation()}
             className="bg-white w-full max-w-4xl max-h-[88vh] rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden"
           >
-            {/* Modal Header */}
             <div className="px-5 sm:px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
               <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                 <h3 className="text-base sm:text-lg font-black">
@@ -1229,9 +1217,7 @@ const Orders = () => {
               </button>
             </div>
 
-            {/* Scrollable Detail Body */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-6 flex-1">
-              {/* Tracking Banner in Modal (Only for non-pickup orders) */}
               {!activeOrder.isPickup && activeOrder.trackingNumber && (
                 <div className="p-4 rounded-xl bg-orange-50 border border-orange-200 text-xs text-orange-950 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -1251,7 +1237,6 @@ const Orders = () => {
                 </div>
               )}
 
-              {/* Cancellation Reason Banner in Modal */}
               {isActiveOrderCancelled && (
                 <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -1271,7 +1256,6 @@ const Orders = () => {
                 </div>
               )}
 
-              {/* Customer, Delivery & Payment Cards */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
                 <div className="p-4 rounded-xl border border-gray-200 bg-gray-50/60 space-y-2">
                   <p className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400 border-b border-gray-200/80 pb-1.5">
@@ -1329,7 +1313,6 @@ const Orders = () => {
                 </div>
               </div>
 
-              {/* Additional Customer & Order Data */}
               {activeOrder.customer.extraFields.length > 0 && (
                 <div className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
                   <div className="flex items-center gap-1.5">
@@ -1357,7 +1340,6 @@ const Orders = () => {
                 </div>
               )}
 
-              {/* Ordered Items List */}
               <div className="space-y-2.5">
                 <h4 className="text-xs font-black uppercase tracking-wider text-gray-800">
                   Ordered Items ({activeOrder.items.length})
@@ -1438,7 +1420,6 @@ const Orders = () => {
                 </div>
               )}
 
-              {/* Grand Total Bar */}
               <div className="rounded-xl bg-gray-50 border border-gray-200 p-4 flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold text-gray-500">
@@ -1454,7 +1435,6 @@ const Orders = () => {
               </div>
             </div>
 
-            {/* Modal Footer */}
             <div className="px-5 sm:px-6 py-3.5 border-t border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2">
                 <label
@@ -1504,7 +1484,6 @@ const Orders = () => {
         </div>
       )}
 
-      {/* Confirm Status Change Popup + Tracking Number Input ONLY for Delivery Out for Delivery */}
       {pendingStatusChange && (
         <div
           onClick={() => {

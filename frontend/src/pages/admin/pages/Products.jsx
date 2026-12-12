@@ -1135,7 +1135,6 @@ const Products = () => {
           )}
         </div>
 
-        {/* Pagination Controls (10 products per page) */}
         {!loading && filteredProducts.length > PRODUCTS_PER_PAGE && (
           <div className="mt-4 pt-4 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
             <p className="text-gray-500 font-medium">
@@ -1194,7 +1193,6 @@ const Products = () => {
         )}
       </div>
 
-      {/* Product Detail Modal */}
       {selectedProduct && (
         <div
           onClick={() => setSelectedProduct(null)}
