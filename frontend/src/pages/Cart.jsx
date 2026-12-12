@@ -175,6 +175,21 @@ const isPcOrLaptopItem = (item) => {
   );
 };
 
+const getItemColorValue = (item) =>
+  String(
+    item?.color || item?.colour || item?.selectedColor || ""
+  ).trim();
+
+const getItemRawVariantValue = (item) => {
+  const explicit = String(
+    item?.variant || item?.selectedVariant || item?.storage || item?.ram || ""
+  ).trim();
+  if (explicit) return explicit;
+  const ram = String(item?.ram || "").trim();
+  const rom = String(item?.rom || item?.storage || "").trim();
+  return [ram, rom].filter(Boolean).join(" + ");
+};
+
 const getItemVariantLabel = (item) => {
   const storageOrRam = [item?.ram, item?.ssd || item?.storage || item?.rom]
     .map((v) => (typeof v === "string" ? v.trim() : ""))
@@ -232,11 +247,51 @@ const resolveItemMaxStock = (item, catalogList = []) => {
 
   let stockLimit = Math.max(0, toNonNegInt(source.stock, 0));
 
-  const variantLabel = String(
-    item?.variant || item?.selectedVariant || item?.storage || item?.ram || ""
-  )
-    .trim()
-    .toLowerCase();
+  const colorName = getItemColorValue(item).toLowerCase();
+  const variantLabel = getItemRawVariantValue(item).toLowerCase();
+
+  if (colorName && Array.isArray(source?.colorOptions)) {
+    const matchedCol = source.colorOptions.find(
+      (c) =>
+        String(c?.name || c?.color || "")
+          .trim()
+          .toLowerCase() === colorName
+    );
+    if (matchedCol) {
+      if (
+        matchedCol.stock !== undefined &&
+        matchedCol.stock !== null &&
+        String(matchedCol.stock).trim() !== ""
+      ) {
+        stockLimit = Math.min(
+          stockLimit,
+          Math.max(0, toNonNegInt(matchedCol.stock, 0))
+        );
+      }
+      if (variantLabel && Array.isArray(matchedCol.ramRomOptions)) {
+        const matchedRam = matchedCol.ramRomOptions.find((r) => {
+          const rLbl = String(
+            r?.label || [r?.ram, r?.rom].filter(Boolean).join(" + ") || ""
+          )
+            .trim()
+            .toLowerCase();
+          return rLbl === variantLabel;
+        });
+        if (
+          matchedRam &&
+          matchedRam.stock !== undefined &&
+          matchedRam.stock !== null &&
+          String(matchedRam.stock).trim() !== ""
+        ) {
+          stockLimit = Math.min(
+            stockLimit,
+            Math.max(0, toNonNegInt(matchedRam.stock, 0))
+          );
+        }
+      }
+      return stockLimit;
+    }
+  }
 
   if (variantLabel && Array.isArray(source?.variants)) {
     const matchedVariant = source.variants.find(
@@ -495,7 +550,9 @@ const Cart = ({
     let active = true;
     const fetchAddons = async () => {
       try {
-        const { data } = await api.get("/products");
+        const { data } = await api.get("/products", {
+          params: { _t: Date.now() },
+        });
         const list = extractProductsList(data);
         if (active) {
           setCatalogProducts(list);
@@ -535,9 +592,13 @@ const Cart = ({
         const unitPrice = getItemPrice(item);
         const unitMrp = getItemMrp(item);
         const variantLabel = getItemVariantLabel(item);
+        const rawVariantValue = getItemRawVariantValue(item);
+        const colorValue = getItemColorValue(item);
         const isPcLaptop = isPcOrLaptopItem(item);
         const lineKey = getCartLineKey(item, idx);
-        const itemId = item?._id || item?.productId || lineKey;
+        const itemId = String(
+          item?.productId || item?._id || item?.id || lineKey
+        ).trim();
         const actionId = item?.lineKey || item?._id || item?.productId || lineKey;
         return {
           ...item,
@@ -545,6 +606,8 @@ const Cart = ({
           _itemId: itemId,
           _actionId: actionId,
           _variantLabel: variantLabel,
+          _rawVariantValue: rawVariantValue,
+          _colorValue: colorValue,
           _isPcLaptop: isPcLaptop,
           _maxStock: maxStock,
           _isOutOfStock: isOutOfStock,
@@ -749,7 +812,8 @@ const Cart = ({
         _id: line._itemId,
         title: line.title || line.name || "Store Item",
         brand: line.brand || "ZD Mobile",
-        variant: line._variantLabel || "",
+        color: line._colorValue || "",
+        variant: line._rawVariantValue || line._variantLabel || "",
         image: line.image || "",
         qty: line._qty,
         price: line._unitPrice,
@@ -900,7 +964,6 @@ const Cart = ({
   return (
     <div className="bg-gray-100 min-h-screen py-5 sm:py-7">
       <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-8 space-y-4">
-        {/* TOP HEADER & 3-STEP SWITCHER */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -995,7 +1058,6 @@ const Cart = ({
           )}
         </div>
 
-        {/* STEP 1: CART ITEMS + ORDER SUMMARY (NO LONG SCROLL) */}
         {activeStep === 1 && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div className="lg:col-span-7 space-y-3">
@@ -1210,7 +1272,6 @@ const Cart = ({
               )}
             </div>
 
-            {/* RIGHT: STEP 1 ORDER SUMMARY CARD */}
             <div className="lg:col-span-5 bg-white rounded-xl border border-gray-200 p-4 sm:p-5 space-y-4 shadow-xs">
               <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
                 <h2 className="text-base sm:text-lg font-black text-gray-900 flex items-center gap-1.5">
@@ -1381,7 +1442,6 @@ const Cart = ({
           </div>
         )}
 
-        {/* STEP 2: DELIVERY / PICKUP & CUSTOMER INFO ALONE */}
         {activeStep === 2 && (
           <div className="max-w-xl mx-auto bg-white rounded-xl border border-gray-200 p-4 sm:p-6 space-y-4 shadow-xs">
             <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
@@ -1588,7 +1648,6 @@ const Cart = ({
           </div>
         )}
 
-        {/* STEP 3: PAYMENT & PLACE ORDER ALONE */}
         {activeStep === 3 && (
           <form
             onSubmit={handleCheckout}

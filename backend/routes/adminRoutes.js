@@ -1,6 +1,7 @@
 import express from "express";
 import mongoose from "mongoose";
 import { getCustomers } from "../controllers/adminController.js";
+import { getAllOrders } from "../controllers/orderController.js";
 import {
   getAdminProducts,
   createProduct,
@@ -26,6 +27,7 @@ const validateObjectIdParam = (req, res, next) => {
 router.use(protect, adminOnly);
 
 router.get("/customers", getCustomers);
+router.get("/orders", getAllOrders);
 
 router.get("/products", getAdminProducts);
 router.post("/products", createProduct);

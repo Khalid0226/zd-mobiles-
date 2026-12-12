@@ -79,91 +79,212 @@ const formatOrderResponse = (ord) => {
   };
 };
 
-const findProductDocById = async (rawId) => {
-  const cleanId = String(rawId || "").trim();
-  if (!cleanId || !mongoose.Types.ObjectId.isValid(cleanId)) {
-    return null;
+const extractObjectIdString = (rawVal) => {
+  if (!rawVal) return "";
+  if (typeof rawVal === "object") {
+    const nested = rawVal._id || rawVal.id || rawVal.$oid || "";
+    return String(nested || "").trim();
   }
-  return Product.findById(cleanId);
+  return String(rawVal || "").trim();
 };
 
-const hasExplicitVariantStock = (v) =>
-  v &&
-  v.stock !== undefined &&
-  v.stock !== null &&
-  String(v.stock).trim() !== "" &&
-  Number.isFinite(Number(v.stock));
+const findProductDocByItem = async (item = {}) => {
+  const candidates = [
+    extractObjectIdString(item.productId),
+    extractObjectIdString(item._id),
+    extractObjectIdString(item.id),
+    extractObjectIdString(item.product?._id),
+    extractObjectIdString(item.product?.id),
+  ].filter(Boolean);
 
-const syncVariantInStockFlags = (productDoc) => {
-  if (!Array.isArray(productDoc?.variants)) return;
-  productDoc.variants.forEach((v) => {
-    if (hasExplicitVariantStock(v)) {
-      v.stock = toNonNegInt(v.stock, 0);
-      v.inStock = v.stock > 0;
-    }
-  });
-};
-
-const recalculateProductTotalStockFromVariants = (productDoc, fallbackStock) => {
-  if (!Array.isArray(productDoc?.variants) || productDoc.variants.length === 0) {
-    return toNonNegInt(fallbackStock, 0);
-  }
-
-  let hasAnyVariantStock = false;
-  let sumVariantStock = 0;
-
-  for (const v of productDoc.variants) {
-    if (hasExplicitVariantStock(v)) {
-      hasAnyVariantStock = true;
-      const cleanVStock = toNonNegInt(v.stock, 0);
-      v.stock = cleanVStock;
-      v.inStock = cleanVStock > 0;
-      sumVariantStock += cleanVStock;
+  for (const cand of candidates) {
+    if (mongoose.Types.ObjectId.isValid(cand)) {
+      const doc = await Product.findById(cand);
+      if (doc) return doc;
     }
   }
 
-  return hasAnyVariantStock ? sumVariantStock : toNonNegInt(fallbackStock, 0);
+  const cleanTitle = String(item.title || item.name || "").trim();
+  if (cleanTitle) {
+    const byTitle = await Product.findOne({ title: cleanTitle });
+    if (byTitle) return byTitle;
+  }
+
+  return null;
 };
 
-const findMatchingVariantIndex = (variants = [], rawVariantLabel = "") => {
-  const target = String(rawVariantLabel || "")
+const hasExplicitStock = (obj) =>
+  obj &&
+  obj.stock !== undefined &&
+  obj.stock !== null &&
+  String(obj.stock).trim() !== "" &&
+  Number.isFinite(Number(obj.stock));
+
+const getRamRomLabel = (opt) => {
+  if (!opt) return "";
+  const ram = String(opt.ram || "").trim();
+  const rom = String(opt.rom || opt.storage || "").trim();
+  return (
+    String(opt.label || opt.name || "").trim() ||
+    [ram, rom].filter(Boolean).join(" + ")
+  );
+};
+
+const findMatchingColorIndex = (colorOptions = [], rawColor = "") => {
+  const target = String(rawColor || "")
     .trim()
     .toLowerCase();
-  if (!target || !Array.isArray(variants)) return -1;
+  if (!target || !Array.isArray(colorOptions) || colorOptions.length === 0) {
+    return -1;
+  }
 
-  const exactIdx = variants.findIndex(
-    (v) =>
-      String(v?.label || v?.name || "")
+  const exactIdx = colorOptions.findIndex(
+    (c) =>
+      String(c?.name || c?.color || c?.label || "")
         .trim()
         .toLowerCase() === target
   );
   if (exactIdx !== -1) return exactIdx;
 
-  return variants.findIndex((v) => {
-    const label = String(v?.label || v?.name || "")
+  return colorOptions.findIndex((c) => {
+    const cName = String(c?.name || c?.color || c?.label || "")
       .trim()
       .toLowerCase();
-    return label && target.includes(label);
+    return cName && (target.includes(cName) || cName.includes(target));
   });
 };
 
-const computeServerDeliveryFee = (fulfillmentMode, pincode = "", subtotal = 0) => {
+const findMatchingRamRomIndex = (ramRomList = [], rawVariantLabel = "") => {
+  const target = String(rawVariantLabel || "")
+    .trim()
+    .toLowerCase();
+  if (!target || !Array.isArray(ramRomList) || ramRomList.length === 0) {
+    return -1;
+  }
+
+  const normalizeCompact = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/\s+/g, "")
+      .replace(/[+/|,()-]/g, "");
+
+  const targetCompact = normalizeCompact(target);
+
+  const exactIdx = ramRomList.findIndex((opt) => {
+    const lbl = getRamRomLabel(opt).toLowerCase();
+    return (
+      lbl === target ||
+      (targetCompact && normalizeCompact(lbl) === targetCompact)
+    );
+  });
+  if (exactIdx !== -1) return exactIdx;
+
+  return ramRomList.findIndex((opt) => {
+    const lbl = getRamRomLabel(opt).toLowerCase();
+    return lbl && (target.includes(lbl) || lbl.includes(target));
+  });
+};
+
+const syncVariantInStockFlags = (productDoc) => {
+  if (Array.isArray(productDoc?.variants)) {
+    productDoc.variants.forEach((v) => {
+      if (hasExplicitStock(v)) {
+        v.stock = toNonNegInt(v.stock, 0);
+        v.inStock = v.stock > 0;
+      }
+    });
+  }
+  if (Array.isArray(productDoc?.colorOptions)) {
+    productDoc.colorOptions.forEach((c) => {
+      if (Array.isArray(c?.ramRomOptions)) {
+        c.ramRomOptions.forEach((r) => {
+          if (hasExplicitStock(r)) {
+            r.stock = toNonNegInt(r.stock, 0);
+            r.inStock = r.stock > 0;
+          }
+        });
+      }
+    });
+  }
+};
+
+const computeProductAvailableStock = (productDoc) => {
+  if (
+    Array.isArray(productDoc?.colorOptions) &&
+    productDoc.colorOptions.length > 0
+  ) {
+    let totalFromColors = 0;
+    let hasAnyColorStock = false;
+
+    for (const col of productDoc.colorOptions) {
+      if (Array.isArray(col?.ramRomOptions) && col.ramRomOptions.length > 0) {
+        const hasRamStock = col.ramRomOptions.some((r) => hasExplicitStock(r));
+        if (hasRamStock) {
+          hasAnyColorStock = true;
+          const colRamSum = col.ramRomOptions.reduce(
+            (sum, r) =>
+              sum + (hasExplicitStock(r) ? toNonNegInt(r.stock, 0) : 0),
+            0
+          );
+          col.stock = colRamSum;
+          totalFromColors += colRamSum;
+        } else if (hasExplicitStock(col)) {
+          hasAnyColorStock = true;
+          totalFromColors += toNonNegInt(col.stock, 0);
+        }
+      } else if (hasExplicitStock(col)) {
+        hasAnyColorStock = true;
+        totalFromColors += toNonNegInt(col.stock, 0);
+      }
+    }
+
+    if (hasAnyColorStock) {
+      return totalFromColors;
+    }
+  }
+
+  if (Array.isArray(productDoc?.variants) && productDoc.variants.length > 0) {
+    const hasVariantStock = productDoc.variants.some((v) =>
+      hasExplicitStock(v)
+    );
+    if (hasVariantStock) {
+      return productDoc.variants.reduce(
+        (sum, v) => sum + (hasExplicitStock(v) ? toNonNegInt(v.stock, 0) : 0),
+        0
+      );
+    }
+  }
+
+  return toNonNegInt(productDoc?.stock, 0);
+};
+
+const computeServerDeliveryFee = (
+  fulfillmentMode,
+  pincode = "",
+  subtotal = 0
+) => {
   if (fulfillmentMode !== "delivery") return 0;
   if (subtotal >= FREE_DELIVERY_THRESHOLD) return 0;
 
-  const pin = String(pincode || "").replace(/\D/g, "").slice(0, 6);
+  const pin = String(pincode || "")
+    .replace(/\D/g, "")
+    .slice(0, 6);
   if (!/^[1-9]\d{5}$/.test(pin)) return 49;
   if (pin.startsWith("380")) return 49;
   if (pin.startsWith("387")) return 59;
   if (/^(36|37|38|39)/.test(pin)) return 69;
-  if (["110", "400", "560", "500", "600", "700"].some((p) => pin.startsWith(p))) {
+  if (
+    ["110", "400", "560", "500", "600", "700"].some((p) => pin.startsWith(p))
+  ) {
     return 79;
   }
   return 99;
 };
 
 const computeServerCouponDiscount = (rawCode = "", subtotal = 0) => {
-  const code = String(rawCode || "").trim().toUpperCase();
+  const code = String(rawCode || "")
+    .trim()
+    .toUpperCase();
   if (!code) return { couponCode: "", couponDiscount: 0 };
   if (code === "ZD100" && subtotal >= 499) {
     return { couponCode: "ZD100", couponDiscount: 100 };
@@ -178,34 +299,28 @@ const deductStockForItems = async (normalizedItems) => {
   const groupedByProduct = new Map();
 
   for (const item of normalizedItems) {
-    const pid = String(item?.productId || "").trim();
-    if (!mongoose.Types.ObjectId.isValid(pid)) continue;
+    const docKey = String(item?._resolvedDocId || "").trim();
+    if (!docKey || !mongoose.Types.ObjectId.isValid(docKey)) continue;
 
-    if (!groupedByProduct.has(pid)) {
-      groupedByProduct.set(pid, { totalQty: 0, entries: [] });
+    if (!groupedByProduct.has(docKey)) {
+      groupedByProduct.set(docKey, { totalQty: 0, entries: [] });
     }
-    const bucket = groupedByProduct.get(pid);
-    bucket.totalQty += toNonNegInt(item.qty, 1);
+    const bucket = groupedByProduct.get(docKey);
+    const qty = Math.max(1, toNonNegInt(item.qty, 1));
+    bucket.totalQty += qty;
     bucket.entries.push({
       ...item,
-      qty: toNonNegInt(item.qty, 1),
+      qty,
     });
   }
 
   const loadedProducts = new Map();
 
-  for (const [pid, bucket] of groupedByProduct.entries()) {
-    const prod = await findProductDocById(pid);
+  for (const [docKey, bucket] of groupedByProduct.entries()) {
+    const prod = await Product.findById(docKey);
     if (!prod) continue;
 
-    const hasVariantsWithStock =
-      Array.isArray(prod.variants) &&
-      prod.variants.some((v) => hasExplicitVariantStock(v));
-
-    const currentTotalStock = hasVariantsWithStock
-      ? recalculateProductTotalStockFromVariants(prod, prod.stock)
-      : toNonNegInt(prod.stock, 0);
-
+    const currentTotalStock = computeProductAvailableStock(prod);
     if (bucket.totalQty > currentTotalStock) {
       return {
         ok: false,
@@ -213,48 +328,84 @@ const deductStockForItems = async (normalizedItems) => {
       };
     }
 
-    const perVariantRequested = new Map();
-    let nonVariantRequested = 0;
+    const perRamRomRequested = new Map();
+    const perColorRequested = new Map();
+    const perTopVariantRequested = new Map();
+    let directProductRequested = 0;
 
     for (const entry of bucket.entries) {
-      const vIdx = findMatchingVariantIndex(prod.variants, entry.variant);
-      if (vIdx !== -1 && hasExplicitVariantStock(prod.variants[vIdx])) {
-        const prevReq = perVariantRequested.get(vIdx) || 0;
-        const nextReq = prevReq + entry.qty;
-        const vAvail = toNonNegInt(prod.variants[vIdx].stock, 0);
-        if (nextReq > vAvail) {
+      const cIdx = findMatchingColorIndex(prod.colorOptions, entry.color);
+      const colObj = cIdx !== -1 ? prod.colorOptions[cIdx] : null;
+      const ramList = Array.isArray(colObj?.ramRomOptions)
+        ? colObj.ramRomOptions
+        : [];
+      const rIdx = findMatchingRamRomIndex(ramList, entry.variant);
+
+      if (cIdx !== -1 && rIdx !== -1 && hasExplicitStock(ramList[rIdx])) {
+        const key = `${cIdx}:${rIdx}`;
+        const nextReq = (perRamRomRequested.get(key) || 0) + entry.qty;
+        const avail = toNonNegInt(ramList[rIdx].stock, 0);
+        if (nextReq > avail) {
           return {
             ok: false,
-            message: `"${prod.title}" (${prod.variants[vIdx].label}) ke liye sirf ${vAvail} piece available hai.`,
+            message: `"${prod.title}" (${colObj.name} - ${getRamRomLabel(
+              ramList[rIdx]
+            )}) ke liye sirf ${avail} piece available hai.`,
           };
         }
-        perVariantRequested.set(vIdx, nextReq);
+        perRamRomRequested.set(key, nextReq);
+      } else if (cIdx !== -1 && hasExplicitStock(colObj)) {
+        const key = `${cIdx}`;
+        const nextReq = (perColorRequested.get(key) || 0) + entry.qty;
+        const avail = toNonNegInt(colObj.stock, 0);
+        if (nextReq > avail) {
+          return {
+            ok: false,
+            message: `"${prod.title}" (${colObj.name}) ke liye sirf ${avail} piece available hai.`,
+          };
+        }
+        perColorRequested.set(key, nextReq);
       } else {
-        nonVariantRequested += entry.qty;
+        const vIdx = findMatchingRamRomIndex(prod.variants, entry.variant);
+        if (vIdx !== -1 && hasExplicitStock(prod.variants[vIdx])) {
+          const key = `${vIdx}`;
+          const nextReq = (perTopVariantRequested.get(key) || 0) + entry.qty;
+          const avail = toNonNegInt(prod.variants[vIdx].stock, 0);
+          if (nextReq > avail) {
+            return {
+              ok: false,
+              message: `"${prod.title}" (${getRamRomLabel(
+                prod.variants[vIdx]
+              )}) ke liye sirf ${avail} piece available hai.`,
+            };
+          }
+          perTopVariantRequested.set(key, nextReq);
+        } else {
+          directProductRequested += entry.qty;
+        }
       }
     }
 
-    if (nonVariantRequested > currentTotalStock) {
+    if (directProductRequested > currentTotalStock) {
       return {
         ok: false,
-        message: `"${prod.title}" ke liye sirf ${currentTotalStock} piece stock mein available hai (requested: ${nonVariantRequested}).`,
+        message: `"${prod.title}" ke liye sirf ${currentTotalStock} piece stock mein available hai (requested: ${directProductRequested}).`,
       };
     }
 
-    loadedProducts.set(pid, {
+    loadedProducts.set(docKey, {
       prod,
-      hasVariantsWithStock,
       currentTotalStock,
-      perVariantRequested,
-      nonVariantRequested,
+      perRamRomRequested,
+      perColorRequested,
+      perTopVariantRequested,
+      directProductRequested,
       prevStock: toNonNegInt(prod.stock, 0),
-      prevVariants: Array.isArray(prod.variants)
-        ? prod.variants.map((v) => ({
-            label: v.label,
-            priceDelta: v.priceDelta,
-            stock: v.stock,
-            inStock: v.inStock,
-          }))
+      prevVariants: prod.variants
+        ? JSON.parse(JSON.stringify(prod.variants))
+        : [],
+      prevColorOptions: prod.colorOptions
+        ? JSON.parse(JSON.stringify(prod.colorOptions))
         : [],
     });
   }
@@ -264,25 +415,68 @@ const deductStockForItems = async (normalizedItems) => {
     for (const [, state] of loadedProducts.entries()) {
       const {
         prod,
-        hasVariantsWithStock,
         currentTotalStock,
-        perVariantRequested,
-        nonVariantRequested,
+        perRamRomRequested,
+        perColorRequested,
+        perTopVariantRequested,
+        directProductRequested,
       } = state;
 
-      if (perVariantRequested.size > 0) {
-        for (const [vIdx, reqQty] of perVariantRequested.entries()) {
-          const curVStock = toNonNegInt(prod.variants[vIdx].stock, 0);
-          const nextVStock = Math.max(0, curVStock - reqQty);
-          prod.variants[vIdx].stock = nextVStock;
-          prod.variants[vIdx].inStock = nextVStock > 0;
+      let touchedStructuredStock = false;
+
+      if (perRamRomRequested.size > 0) {
+        touchedStructuredStock = true;
+        for (const [key, reqQty] of perRamRomRequested.entries()) {
+          const [cStr, rStr] = key.split(":");
+          const cIdx = Number(cStr);
+          const rIdx = Number(rStr);
+          const ramOpt = prod.colorOptions?.[cIdx]?.ramRomOptions?.[rIdx];
+          if (ramOpt) {
+            const nextRStock = Math.max(
+              0,
+              toNonNegInt(ramOpt.stock, 0) - reqQty
+            );
+            ramOpt.stock = nextRStock;
+            ramOpt.inStock = nextRStock > 0;
+          }
         }
-        prod.stock = recalculateProductTotalStockFromVariants(prod, prod.stock);
-      } else {
-        prod.stock = Math.max(0, currentTotalStock - nonVariantRequested);
-        if (hasVariantsWithStock) {
-          syncVariantInStockFlags(prod);
+      }
+
+      if (perColorRequested.size > 0) {
+        touchedStructuredStock = true;
+        for (const [cStr, reqQty] of perColorRequested.entries()) {
+          const cIdx = Number(cStr);
+          const colObj = prod.colorOptions?.[cIdx];
+          if (colObj) {
+            colObj.stock = Math.max(0, toNonNegInt(colObj.stock, 0) - reqQty);
+          }
         }
+      }
+
+      if (perTopVariantRequested.size > 0) {
+        touchedStructuredStock = true;
+        for (const [vStr, reqQty] of perTopVariantRequested.entries()) {
+          const vIdx = Number(vStr);
+          const vObj = prod.variants?.[vIdx];
+          if (vObj) {
+            const nextVStock = Math.max(0, toNonNegInt(vObj.stock, 0) - reqQty);
+            vObj.stock = nextVStock;
+            vObj.inStock = nextVStock > 0;
+          }
+        }
+      }
+
+      if (touchedStructuredStock) {
+        prod.stock = computeProductAvailableStock(prod);
+        syncVariantInStockFlags(prod);
+      } else if (directProductRequested > 0) {
+        prod.stock = Math.max(0, currentTotalStock - directProductRequested);
+        syncVariantInStockFlags(prod);
+      }
+
+      if (typeof prod.markModified === "function") {
+        prod.markModified("colorOptions");
+        prod.markModified("variants");
       }
 
       await prod.save();
@@ -295,6 +489,7 @@ const deductStockForItems = async (normalizedItems) => {
       try {
         snap.prod.stock = snap.prevStock;
         snap.prod.variants = snap.prevVariants;
+        snap.prod.colorOptions = snap.prevColorOptions;
         await snap.prod.save();
       } catch {
         // Best-effort rollback
@@ -311,43 +506,63 @@ const restoreStockForOrder = async (orderDoc) => {
   const groupedByProduct = new Map();
 
   for (const item of items) {
-    const pid = String(item?.productId || "").trim();
-    const qty = Math.max(1, toNonNegInt(item?.qty, 1));
-    if (!mongoose.Types.ObjectId.isValid(pid)) continue;
-
-    if (!groupedByProduct.has(pid)) {
-      groupedByProduct.set(pid, { entries: [] });
-    }
-    groupedByProduct.get(pid).entries.push({ ...item, qty });
-  }
-
-  for (const [pid, bucket] of groupedByProduct.entries()) {
-    const prod = await findProductDocById(pid);
+    const prod = await findProductDocByItem(item);
     if (!prod) continue;
 
-    const perVariantRestore = new Map();
-    let nonVariantRestore = 0;
+    const docKey = String(prod._id);
+    const qty = Math.max(1, toNonNegInt(item?.qty, 1));
+    if (!groupedByProduct.has(docKey)) {
+      groupedByProduct.set(docKey, { prod, entries: [] });
+    }
+    groupedByProduct.get(docKey).entries.push({ ...item, qty });
+  }
 
-    for (const entry of bucket.entries) {
-      const vIdx = findMatchingVariantIndex(prod.variants, entry.variant);
-      if (vIdx !== -1 && hasExplicitVariantStock(prod.variants[vIdx])) {
-        perVariantRestore.set(vIdx, (perVariantRestore.get(vIdx) || 0) + entry.qty);
+  for (const [, bucket] of groupedByProduct.entries()) {
+    const { prod, entries } = bucket;
+    let touchedStructuredStock = false;
+    let directRestoreQty = 0;
+
+    for (const entry of entries) {
+      const cIdx = findMatchingColorIndex(prod.colorOptions, entry.color);
+      const colObj = cIdx !== -1 ? prod.colorOptions[cIdx] : null;
+      const ramList = Array.isArray(colObj?.ramRomOptions)
+        ? colObj.ramRomOptions
+        : [];
+      const rIdx = findMatchingRamRomIndex(ramList, entry.variant);
+
+      if (cIdx !== -1 && rIdx !== -1 && hasExplicitStock(ramList[rIdx])) {
+        touchedStructuredStock = true;
+        const nextRStock = toNonNegInt(ramList[rIdx].stock, 0) + entry.qty;
+        ramList[rIdx].stock = nextRStock;
+        ramList[rIdx].inStock = nextRStock > 0;
+      } else if (cIdx !== -1 && hasExplicitStock(colObj)) {
+        touchedStructuredStock = true;
+        colObj.stock = toNonNegInt(colObj.stock, 0) + entry.qty;
       } else {
-        nonVariantRestore += entry.qty;
+        const vIdx = findMatchingRamRomIndex(prod.variants, entry.variant);
+        if (vIdx !== -1 && hasExplicitStock(prod.variants[vIdx])) {
+          touchedStructuredStock = true;
+          const nextVStock =
+            toNonNegInt(prod.variants[vIdx].stock, 0) + entry.qty;
+          prod.variants[vIdx].stock = nextVStock;
+          prod.variants[vIdx].inStock = nextVStock > 0;
+        } else {
+          directRestoreQty += entry.qty;
+        }
       }
     }
 
-    if (perVariantRestore.size > 0) {
-      for (const [vIdx, restQty] of perVariantRestore.entries()) {
-        const curVStock = toNonNegInt(prod.variants[vIdx].stock, 0);
-        const nextVStock = curVStock + restQty;
-        prod.variants[vIdx].stock = nextVStock;
-        prod.variants[vIdx].inStock = nextVStock > 0;
-      }
-      prod.stock = recalculateProductTotalStockFromVariants(prod, prod.stock);
-    } else if (nonVariantRestore > 0) {
-      prod.stock = toNonNegInt(prod.stock, 0) + nonVariantRestore;
+    if (touchedStructuredStock) {
+      prod.stock = computeProductAvailableStock(prod);
       syncVariantInStockFlags(prod);
+    } else if (directRestoreQty > 0) {
+      prod.stock = toNonNegInt(prod.stock, 0) + directRestoreQty;
+      syncVariantInStockFlags(prod);
+    }
+
+    if (typeof prod.markModified === "function") {
+      prod.markModified("colorOptions");
+      prod.markModified("variants");
     }
 
     await prod.save();
@@ -389,7 +604,11 @@ export const createOrder = async (req, res) => {
     for (let idx = 0; idx < rawItems.length; idx += 1) {
       const item = rawItems[idx] || {};
       const qty = Math.max(1, toNonNegInt(item.qty ?? item.quantity, 1));
-      const rawPid = String(item.productId || item._id || item.id || "").trim();
+      const rawPid =
+        extractObjectIdString(item.productId) ||
+        extractObjectIdString(item._id) ||
+        extractObjectIdString(item.id) ||
+        "";
       const variant = String(
         item.variant || item.storage || item.ram || item.selectedVariant || ""
       ).trim();
@@ -397,16 +616,13 @@ export const createOrder = async (req, res) => {
         item.color || item.colour || item.selectedColor || ""
       ).trim();
 
-      const dbProd = await findProductDocById(rawPid);
-      if (rawPid && mongoose.Types.ObjectId.isValid(rawPid) && !dbProd) {
-        return res.status(404).json({
-          ok: false,
-          message: "Cart mein ek ya zyada products catalog mein nahi mile.",
-        });
-      }
+      const dbProd = await findProductDocByItem(item);
 
       let price = toNonNegNumber(item.price ?? item.sellingPrice, 0);
-      let mrp = Math.max(price, toNonNegNumber(item.mrp ?? item.originalPrice, price));
+      let mrp = Math.max(
+        price,
+        toNonNegNumber(item.mrp ?? item.originalPrice, price)
+      );
       let title = String(item.title || item.name || "Store Item").trim();
       let brand = String(item.brand || "ZD Mobile").trim();
       let image = String(item.image || "");
@@ -420,25 +636,51 @@ export const createOrder = async (req, res) => {
           basePrice,
           toNonNegNumber(dbProd.mrp ?? dbProd.originalPrice, basePrice)
         );
-        const vIdx = findMatchingVariantIndex(dbProd.variants, variant);
-        const matchedVariant = vIdx !== -1 ? dbProd.variants[vIdx] : null;
-        const delta = matchedVariant
-          ? toSignedNumber(matchedVariant.priceDelta, 0)
-          : 0;
 
-        price = Math.max(0, basePrice + delta);
-        mrp =
-          matchedVariant &&
-          toNonNegNumber(matchedVariant.mrp, 0) > price
-            ? toNonNegNumber(matchedVariant.mrp, price)
-            : Math.max(price, baseMrp + Math.max(0, delta));
+        const cIdx = findMatchingColorIndex(dbProd.colorOptions, color);
+        const colObj = cIdx !== -1 ? dbProd.colorOptions[cIdx] : null;
+        const ramList = Array.isArray(colObj?.ramRomOptions)
+          ? colObj.ramRomOptions
+          : [];
+        const rIdx = findMatchingRamRomIndex(ramList, variant);
+        const matchedRam = rIdx !== -1 ? ramList[rIdx] : null;
+
+        if (matchedRam) {
+          const hasExplicitRPrice =
+            matchedRam.price !== undefined &&
+            matchedRam.price !== null &&
+            String(matchedRam.price).trim() !== "";
+          price = hasExplicitRPrice
+            ? Math.max(0, toNonNegNumber(matchedRam.price, basePrice))
+            : Math.max(
+                0,
+                basePrice + toSignedNumber(matchedRam.priceDelta, 0)
+              );
+          mrp =
+            toNonNegNumber(matchedRam.mrp, 0) > price
+              ? toNonNegNumber(matchedRam.mrp, price)
+              : Math.max(price, baseMrp);
+        } else {
+          const vIdx = findMatchingRamRomIndex(dbProd.variants, variant);
+          const matchedVariant = vIdx !== -1 ? dbProd.variants[vIdx] : null;
+          const delta = matchedVariant
+            ? toSignedNumber(matchedVariant.priceDelta, 0)
+            : 0;
+
+          price = Math.max(0, basePrice + delta);
+          mrp =
+            matchedVariant && toNonNegNumber(matchedVariant.mrp, 0) > price
+              ? toNonNegNumber(matchedVariant.mrp, price)
+              : Math.max(price, baseMrp + Math.max(0, delta));
+        }
 
         title = String(dbProd.title || dbProd.name || title).trim();
         brand = String(dbProd.brand || brand).trim();
         image =
           image ||
           String(
-            dbProd.image ||
+            colObj?.image ||
+              dbProd.image ||
               (Array.isArray(dbProd.images) ? dbProd.images[0] : "") ||
               ""
           ).trim();
@@ -447,7 +689,8 @@ export const createOrder = async (req, res) => {
       const lineTotal = price * qty;
 
       normalizedItems.push({
-        productId: rawPid || `item_${idx + 1}`,
+        productId: dbProd ? String(dbProd._id) : rawPid || `item_${idx + 1}`,
+        _resolvedDocId: dbProd ? String(dbProd._id) : "",
         title,
         brand,
         variant,
@@ -468,12 +711,19 @@ export const createOrder = async (req, res) => {
       });
     }
 
-    const computedItemsCount = normalizedItems.reduce(
+    const orderItemsPayload = normalizedItems.map(
+      ({ _resolvedDocId, ...rest }) => rest
+    );
+
+    const computedItemsCount = orderItemsPayload.reduce(
       (sum, it) => sum + it.qty,
       0
     );
-    const subtotal = normalizedItems.reduce((sum, it) => sum + it.lineTotal, 0);
-    const mrpTotal = normalizedItems.reduce(
+    const subtotal = orderItemsPayload.reduce(
+      (sum, it) => sum + it.lineTotal,
+      0
+    );
+    const mrpTotal = orderItemsPayload.reduce(
       (sum, it) => sum + it.mrp * it.qty,
       0
     );
@@ -532,7 +782,7 @@ export const createOrder = async (req, res) => {
         body.paymentMethod || "UPI (GPay / PhonePe / Paytm)"
       ).trim(),
       upiId: String(body.upiId || "").trim(),
-      items: normalizedItems,
+      items: orderItemsPayload,
       totalItems: computedItemsCount,
       mrpTotal,
       itemDiscount,

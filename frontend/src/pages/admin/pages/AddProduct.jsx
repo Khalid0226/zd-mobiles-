@@ -61,7 +61,11 @@ const parseStrictInt = (val, fallback = 0) => {
   return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
 };
 
-const buildUniqueColorList = (primaryColor = "", colorsText = "", colorOptions = []) => {
+const buildUniqueColorList = (
+  primaryColor = "",
+  colorsText = "",
+  colorOptions = []
+) => {
   const seen = new Set();
   const result = [];
 
@@ -587,14 +591,63 @@ const AddProduct = () => {
     }
 
     if (name === "colorsText") {
+      const prevCommaCount = (
+        String(formData.colorsText || "").match(/,/g) || []
+      ).length;
+      const nextCommaCount = (String(value || "").match(/,/g) || []).length;
+
       setFormData((prev) => ({ ...prev, colorsText: value }));
-      if (value.includes(",")) {
-        syncColorCardsFromFields(formData.color, value, { pruneRemoved: false });
+
+      if (nextCommaCount > prevCommaCount) {
+        syncColorCardsFromFields(formData.color, value, {
+          pruneRemoved: false,
+        });
       }
       return;
     }
 
     setFormData((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleRemoveColorOption = (colorName) => {
+    if (errorMsg) setErrorMsg("");
+    const targetKey = String(colorName || "").trim().toLowerCase();
+
+    setFormData((prev) => {
+      const nextColorOptions = (prev.colorOptions || []).filter(
+        (col) => String(col?.name || "").trim().toLowerCase() !== targetKey
+      );
+
+      const nextColorImages = { ...(prev.colorImages || {}) };
+      Object.keys(nextColorImages).forEach((key) => {
+        if (String(key).trim().toLowerCase() === targetKey) {
+          delete nextColorImages[key];
+        }
+      });
+
+      const isPrimaryRemoved =
+        String(prev.color || "").trim().toLowerCase() === targetKey;
+      const remainingList = String(prev.colorsText || "")
+        .split(",")
+        .map((c) => c.trim())
+        .filter((c) => c && c.toLowerCase() !== targetKey);
+
+      const nextPrimaryColor = isPrimaryRemoved
+        ? remainingList[0] || nextColorOptions[0]?.name || ""
+        : prev.color;
+
+      const nextColorsText = isPrimaryRemoved
+        ? remainingList.slice(1).join(", ")
+        : remainingList.join(", ");
+
+      return {
+        ...prev,
+        color: nextPrimaryColor,
+        colorsText: nextColorsText,
+        colorImages: nextColorImages,
+        colorOptions: nextColorOptions,
+      };
+    });
   };
 
   const handleColorImageChange = (colorName, value) => {
@@ -1334,9 +1387,9 @@ const AddProduct = () => {
                   name="color"
                   value={formData.color}
                   onChange={handleChange}
-                  onBlur={() =>
+                  onBlur={(e) =>
                     syncColorCardsFromFields(
-                      formData.color,
+                      e.currentTarget.value,
                       formData.colorsText,
                       { pruneRemoved: false }
                     )
@@ -1345,7 +1398,7 @@ const AddProduct = () => {
                     if (e.key === "Enter") {
                       e.preventDefault();
                       syncColorCardsFromFields(
-                        formData.color,
+                        e.currentTarget.value,
                         formData.colorsText,
                         { pruneRemoved: false }
                       );
@@ -1368,10 +1421,10 @@ const AddProduct = () => {
                   name="colorsText"
                   value={formData.colorsText}
                   onChange={handleChange}
-                  onBlur={() =>
+                  onBlur={(e) =>
                     syncColorCardsFromFields(
                       formData.color,
-                      formData.colorsText,
+                      e.currentTarget.value,
                       { pruneRemoved: false }
                     )
                   }
@@ -1380,7 +1433,7 @@ const AddProduct = () => {
                       e.preventDefault();
                       syncColorCardsFromFields(
                         formData.color,
-                        formData.colorsText,
+                        e.currentTarget.value,
                         { pruneRemoved: false }
                       );
                     }
@@ -1465,7 +1518,7 @@ const AddProduct = () => {
                             </label>
                           </div>
 
-                          <div className="sm:col-span-3">
+                          <div className="sm:col-span-3 flex items-center justify-between sm:justify-end gap-2">
                             <input
                               type="text"
                               value={col.hex || ""}
@@ -1479,6 +1532,15 @@ const AddProduct = () => {
                               placeholder="Hex (e.g. #FF6A00)"
                               className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500"
                             />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveColorOption(col.name)}
+                              className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer shrink-0"
+                              title={`Delete ${col.name} colour`}
+                              aria-label={`Delete ${col.name} colour`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
 

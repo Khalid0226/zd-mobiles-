@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   Minus,
   Plus,
+  CheckCircle2,
 } from "lucide-react";
 import api from "../api/axios";
 import ProductCard from "../components/ProductCard";
@@ -56,7 +57,10 @@ const formatSpecLabel = (key) =>
     .replace(/[_-]+/g, " ")
     .replace(/^\w/, (c) => c.toUpperCase());
 
-const getColorSwatch = (label = "") => {
+const getColorSwatch = (label = "", customHex = "") => {
+  const cleanHex = String(customHex || "").trim();
+  if (cleanHex) return cleanHex;
+
   const lower = String(label).toLowerCase();
   for (const [key, hex] of Object.entries(COLOR_DOT_MAP)) {
     if (lower.includes(key)) return hex;
@@ -72,9 +76,68 @@ const extractColorFromTitle = (title = "") => {
   return "";
 };
 
-const getProductColors = (product) => {
+const getColorImageLookup = (colorImages, colorName) => {
+  if (!colorImages || !colorName) return "";
+  const target = String(colorName).trim().toLowerCase();
+
+  if (colorImages instanceof Map) {
+    for (const [k, v] of colorImages.entries()) {
+      if (String(k).trim().toLowerCase() === target) {
+        return String(v || "").trim();
+      }
+    }
+    return "";
+  }
+
+  if (typeof colorImages === "object") {
+    for (const [k, v] of Object.entries(colorImages)) {
+      if (String(k).trim().toLowerCase() === target) {
+        return String(v || "").trim();
+      }
+    }
+  }
+
+  return "";
+};
+
+const getNormalizedColorItems = (product) => {
   if (!product) return [];
-  const list = Array.isArray(product.colors)
+
+  if (Array.isArray(product.colorOptions) && product.colorOptions.length > 0) {
+    const seen = new Set();
+    const list = [];
+
+    product.colorOptions.forEach((col) => {
+      if (!col || typeof col !== "object") return;
+      const name = String(col.name || col.color || col.label || "").trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      const mappedImg = getColorImageLookup(product.colorImages, name);
+      list.push({
+        name,
+        hex: String(col.hex || "").trim(),
+        image: String(col.image || mappedImg || "").trim(),
+        stock:
+          col.stock !== undefined &&
+          col.stock !== null &&
+          String(col.stock).trim() !== ""
+            ? Math.max(0, Math.floor(parseStrictNumber(col.stock, 0)))
+            : null,
+        ramRomOptions: Array.isArray(col.ramRomOptions)
+          ? col.ramRomOptions
+          : Array.isArray(col.variants)
+          ? col.variants
+          : [],
+      });
+    });
+
+    if (list.length > 0) return list;
+  }
+
+  const rawColors = Array.isArray(product.colors)
     ? product.colors.map((c) => String(c).trim()).filter(Boolean)
     : typeof product.colors === "string"
     ? product.colors
@@ -85,16 +148,97 @@ const getProductColors = (product) => {
 
   const titleColor = extractColorFromTitle(product.title || product.name || "");
   const primary = product.color ? String(product.color).trim() : titleColor;
+  const uniqueNames = Array.from(
+    new Set([primary, ...rawColors].filter(Boolean))
+  );
 
-  return Array.from(new Set([primary, ...list].filter(Boolean)));
+  return uniqueNames.map((name) => ({
+    name,
+    hex: "",
+    image: getColorImageLookup(product.colorImages, name),
+    stock: null,
+    ramRomOptions: [],
+  }));
 };
 
-const getProductVariants = (
+const getVariantsForColor = (
   product,
+  activeColorObj,
   basePrice = 0,
   baseMrp = 0,
-  stockVal = 0
+  fallbackStockVal = 0
 ) => {
+  const colStockLimit =
+    activeColorObj &&
+    activeColorObj.stock !== null &&
+    activeColorObj.stock !== undefined
+      ? activeColorObj.stock
+      : fallbackStockVal;
+
+  if (
+    activeColorObj &&
+    Array.isArray(activeColorObj.ramRomOptions) &&
+    activeColorObj.ramRomOptions.length > 0
+  ) {
+    const mappedRows = activeColorObj.ramRomOptions
+      .map((opt) => {
+        if (!opt || typeof opt !== "object") return null;
+        const ram = String(opt.ram || "").trim();
+        const rom = String(opt.rom || opt.storage || "").trim();
+        const label =
+          String(opt.label || "").trim() || [ram, rom].filter(Boolean).join(" + ");
+        if (!label) return null;
+
+        const hasExplicitPrice =
+          opt.price !== undefined &&
+          opt.price !== null &&
+          String(opt.price).trim() !== "";
+        const optPrice = hasExplicitPrice
+          ? Math.max(0, parseStrictNumber(opt.price, basePrice))
+          : Math.max(0, basePrice + parseStrictNumber(opt.priceDelta, 0));
+
+        const priceDelta = optPrice - basePrice;
+
+        const hasExplicitMrp =
+          opt.mrp !== undefined &&
+          opt.mrp !== null &&
+          String(opt.mrp).trim() !== "";
+        const optMrp = hasExplicitMrp
+          ? Math.max(0, parseStrictNumber(opt.mrp, 0))
+          : baseMrp > basePrice
+          ? Math.max(0, baseMrp + priceDelta)
+          : 0;
+
+        const hasExplicitStock =
+          opt.stock !== undefined &&
+          opt.stock !== null &&
+          String(opt.stock).trim() !== "";
+        const rawStock = hasExplicitStock
+          ? Math.max(0, Math.floor(parseStrictNumber(opt.stock, 0)))
+          : colStockLimit;
+
+        const finalRowStock =
+          activeColorObj.stock !== null && activeColorObj.stock !== undefined
+            ? Math.min(colStockLimit, rawStock)
+            : rawStock;
+
+        return {
+          label,
+          ram,
+          rom,
+          price: optPrice,
+          priceDelta,
+          mrp: optMrp,
+          stock: finalRowStock,
+          inStock: finalRowStock > 0,
+          image: String(opt.image || "").trim(),
+        };
+      })
+      .filter(Boolean);
+
+    if (mappedRows.length > 0) return mappedRows;
+  }
+
   if (!product || !Array.isArray(product.variants)) return [];
 
   return product.variants
@@ -105,10 +249,12 @@ const getProductVariants = (
         if (!clean) return null;
         return {
           label: clean,
+          price: basePrice,
           priceDelta: 0,
           mrp: baseMrp,
-          stock: stockVal,
-          inStock: stockVal > 0,
+          stock: colStockLimit,
+          inStock: colStockLimit > 0,
+          image: "",
         };
       }
       const label = String(v.label || v.name || "").trim();
@@ -120,6 +266,8 @@ const getProductVariants = (
           : v.price !== undefined && v.price !== ""
           ? parseStrictNumber(v.price, basePrice) - basePrice
           : 0;
+
+      const vPrice = Math.max(0, basePrice + delta);
 
       const vMrp =
         v.mrp !== undefined && v.mrp !== ""
@@ -136,30 +284,23 @@ const getProductVariants = (
         ? Math.max(0, Math.floor(parseStrictNumber(v.stock, 0)))
         : v.inStock !== undefined
         ? Boolean(v.inStock)
-          ? stockVal
+          ? colStockLimit
           : 0
-        : stockVal;
+        : colStockLimit;
+
+      const finalStock = Math.min(colStockLimit, vStock);
 
       return {
         label,
+        price: vPrice,
         priceDelta: delta,
         mrp: vMrp,
-        stock: Math.min(stockVal, vStock),
-        inStock: Math.min(stockVal, vStock) > 0,
+        stock: finalStock,
+        inStock: finalStock > 0,
+        image: String(v.image || "").trim(),
       };
     })
     .filter(Boolean);
-};
-
-const getColorImageLookup = (colorImages, colorName) => {
-  if (!colorImages || !colorName) return "";
-  if (colorImages instanceof Map) {
-    return String(colorImages.get(colorName) || "").trim();
-  }
-  if (typeof colorImages === "object") {
-    return String(colorImages[colorName] || "").trim();
-  }
-  return "";
 };
 
 const getProductDescription = (product) => {
@@ -171,6 +312,18 @@ const getProductDescription = (product) => {
   const brand = product?.brand || "ZD Mobile";
   const category = product?.category || "Accessories";
   return `${title} by ${brand} is available under ${category} at ZD Mobile & Accessories, Gomtipur, Ahmedabad. Verified quality, transparent pricing, GST invoice option, and fast local pickup or delivery.`;
+};
+
+const getProductHighlights = (product) => {
+  const rawList = Array.isArray(product?.highlights)
+    ? product.highlights
+    : Array.isArray(product?.features)
+    ? product.features
+    : [];
+
+  return rawList
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter(Boolean);
 };
 
 const getDetailRows = (
@@ -209,6 +362,16 @@ const getDetailRows = (
   pushRow("Brand", product.brand || "ZD Mobile");
   pushRow("Category", product.category || "Accessories");
   pushRow("Model / Title", product.title || product.name);
+  pushRow("Model Number", product.model || "");
+  pushRow("Processor", product.processor || "");
+  pushRow(
+    "Battery",
+    product.batteryMah && Number(product.batteryMah) > 0
+      ? `${product.batteryMah} mAh`
+      : ""
+  );
+  pushRow("Camera", product.camera || "");
+  pushRow("Display Resolution / Pixel", product.displayPixel || "");
   pushRow(
     "Color / Variant",
     selectedColor || product.color || product.variant || "Standard"
@@ -248,6 +411,7 @@ const getDetailRows = (
     "id",
     "title",
     "name",
+    "model",
     "brand",
     "category",
     "price",
@@ -272,6 +436,7 @@ const getDetailRows = (
     "color",
     "colors",
     "colorImages",
+    "colorOptions",
     "variants",
     "variant",
     "storage",
@@ -279,6 +444,10 @@ const getDetailRows = (
     "connectivity",
     "wattage",
     "battery",
+    "batteryMah",
+    "processor",
+    "camera",
+    "displayPixel",
     "warranty",
     "inTheBox",
     "createdAt",
@@ -388,7 +557,15 @@ const ProductDetail = ({ onAddToCart }) => {
     };
   }, [id, location.state]);
 
-  const productColors = useMemo(() => getProductColors(product), [product]);
+  const colorItems = useMemo(
+    () => getNormalizedColorItems(product),
+    [product]
+  );
+  const productColors = useMemo(
+    () => colorItems.map((c) => c.name),
+    [colorItems]
+  );
+
   const basePrice = Math.max(
     0,
     parseStrictNumber(
@@ -400,14 +577,9 @@ const ProductDetail = ({ onAddToCart }) => {
     0,
     parseStrictNumber(product?.mrp ?? product?.originalPrice, basePrice)
   );
-  const stockNum = Math.max(
+  const overallStockNum = Math.max(
     0,
     Math.floor(parseStrictNumber(product?.stock, 0))
-  );
-
-  const productVariants = useMemo(
-    () => getProductVariants(product, basePrice, baseMrp, stockNum),
-    [product, basePrice, baseMrp, stockNum]
   );
 
   const [selectedColor, setSelectedColor] = useState(
@@ -417,6 +589,26 @@ const ProductDetail = ({ onAddToCart }) => {
   const [selectedImage, setSelectedImage] = useState(0);
   const [quantity, setQuantity] = useState(1);
   const [addedToast, setAddedToast] = useState(false);
+
+  const activeColorObj = useMemo(() => {
+    if (!colorItems.length) return null;
+    const target = String(selectedColor || "").trim().toLowerCase();
+    return (
+      colorItems.find((c) => c.name.toLowerCase() === target) || colorItems[0]
+    );
+  }, [colorItems, selectedColor]);
+
+  const productVariants = useMemo(
+    () =>
+      getVariantsForColor(
+        product,
+        activeColorObj,
+        basePrice,
+        baseMrp,
+        overallStockNum
+      ),
+    [product, activeColorObj, basePrice, baseMrp, overallStockNum]
+  );
 
   const imgBoxRef = useRef(null);
   const zoomPanelRef = useRef(null);
@@ -431,17 +623,24 @@ const ProductDetail = ({ onAddToCart }) => {
   const touchDeltaX = useRef(0);
 
   const activeVariant = productVariants[selectedVariantIdx] || null;
-  const availableStockForSelection = activeVariant
-    ? Math.max(
-        0,
-        Math.min(stockNum, parseStrictNumber(activeVariant.stock, stockNum))
-      )
-    : stockNum;
+
+  const availableStockForSelection = useMemo(() => {
+    if (activeVariant) {
+      return Math.max(0, Math.floor(parseStrictNumber(activeVariant.stock, 0)));
+    }
+    if (
+      activeColorObj &&
+      activeColorObj.stock !== null &&
+      activeColorObj.stock !== undefined
+    ) {
+      return Math.max(0, Math.floor(parseStrictNumber(activeColorObj.stock, 0)));
+    }
+    return overallStockNum;
+  }, [activeVariant, activeColorObj, overallStockNum]);
 
   const isOutOfStock =
-    stockNum <= 0 ||
     availableStockForSelection <= 0 ||
-    (activeVariant && !activeVariant.inStock);
+    (activeVariant ? !activeVariant.inStock : false);
 
   const maxAllowedQty = isOutOfStock
     ? 0
@@ -456,6 +655,12 @@ const ProductDetail = ({ onAddToCart }) => {
     setZoomOrigin({ x: 50, y: 50 });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [id, productColors]);
+
+  useEffect(() => {
+    if (selectedVariantIdx >= productVariants.length) {
+      setSelectedVariantIdx(0);
+    }
+  }, [productVariants.length, selectedVariantIdx]);
 
   useEffect(() => {
     if (isOutOfStock) {
@@ -484,10 +689,9 @@ const ProductDetail = ({ onAddToCart }) => {
       .filter(Boolean);
 
     const uniqueBase = Array.from(new Set(baseImages));
-    const mappedColorImg = getColorImageLookup(
-      product.colorImages,
-      selectedColor
-    );
+    const mappedColorImg =
+      activeColorObj?.image ||
+      getColorImageLookup(product.colorImages, selectedColor);
 
     if (mappedColorImg) {
       return [
@@ -497,7 +701,7 @@ const ProductDetail = ({ onAddToCart }) => {
     }
 
     return uniqueBase;
-  }, [product, selectedColor]);
+  }, [product, activeColorObj, selectedColor]);
 
   useEffect(() => {
     if (selectedImage >= gallery.length && gallery.length > 0) {
@@ -505,14 +709,25 @@ const ProductDetail = ({ onAddToCart }) => {
     }
   }, [gallery.length, selectedImage]);
 
-  const effectivePrice = Math.max(
-    0,
-    basePrice + parseStrictNumber(activeVariant?.priceDelta, 0)
-  );
-  const mrpPrice =
-    activeVariant?.mrp && parseStrictNumber(activeVariant.mrp, 0) > effectivePrice
-      ? parseStrictNumber(activeVariant.mrp, 0)
-      : baseMrp;
+  const effectivePrice = useMemo(() => {
+    if (
+      activeVariant &&
+      activeVariant.price !== undefined &&
+      activeVariant.price !== null
+    ) {
+      return Math.max(0, parseStrictNumber(activeVariant.price, basePrice));
+    }
+    return Math.max(
+      0,
+      basePrice + parseStrictNumber(activeVariant?.priceDelta, 0)
+    );
+  }, [activeVariant, basePrice]);
+
+  const mrpPrice = useMemo(() => {
+    const vMrp = parseStrictNumber(activeVariant?.mrp, 0);
+    if (vMrp > effectivePrice) return vMrp;
+    return baseMrp;
+  }, [activeVariant, effectivePrice, baseMrp]);
 
   const discountPercent =
     mrpPrice > effectivePrice && mrpPrice > 0
@@ -521,6 +736,11 @@ const ProductDetail = ({ onAddToCart }) => {
 
   const descriptionText = useMemo(
     () => getProductDescription(product),
+    [product]
+  );
+
+  const highlightsList = useMemo(
+    () => getProductHighlights(product),
     [product]
   );
 
@@ -558,6 +778,7 @@ const ProductDetail = ({ onAddToCart }) => {
 
   const handleSelectColor = (colorName) => {
     setSelectedColor(colorName);
+    setSelectedVariantIdx(0);
     setSelectedImage(0);
   };
 
@@ -634,8 +855,16 @@ const ProductDetail = ({ onAddToCart }) => {
     const chosenVariant =
       activeVariant?.label || product.storage || product.ram || "";
     const chosenColor = selectedColor || product.color || "";
+    const chosenImg =
+      activeColorObj?.image ||
+      getColorImageLookup(product.colorImages, chosenColor) ||
+      product.image ||
+      gallery[0] ||
+      "";
+
     return {
       ...product,
+      image: chosenImg,
       stock: availableStockForSelection,
       price: effectivePrice,
       sellingPrice: effectivePrice,
@@ -869,6 +1098,14 @@ const ProductDetail = ({ onAddToCart }) => {
                 <h1 className="text-xl sm:text-2xl font-black text-gray-900 mt-1 leading-snug">
                   {productTitle}
                 </h1>
+                {product.model && (
+                  <p className="text-xs text-gray-500 font-medium mt-0.5">
+                    Model:{" "}
+                    <span className="font-semibold text-gray-700">
+                      {product.model}
+                    </span>
+                  </p>
+                )}
               </div>
 
               {/* Rating */}
@@ -906,20 +1143,27 @@ const ProductDetail = ({ onAddToCart }) => {
               </div>
 
               {/* Colour Selector */}
-              {productColors.length > 0 && (
+              {colorItems.length > 0 && (
                 <div className="space-y-2 pt-1">
                   <p className="text-sm font-medium text-gray-900">
                     Colour: <span className="font-bold">{selectedColor}</span>
                   </p>
 
                   <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                    {productColors.map((colorName) => {
-                      const isActive = selectedColor === colorName;
+                    {colorItems.map((colObj) => {
+                      const isActive =
+                        String(selectedColor || "").toLowerCase() ===
+                        colObj.name.toLowerCase();
+                      const colOutOfStock =
+                        colObj.stock !== null &&
+                        colObj.stock !== undefined &&
+                        colObj.stock <= 0;
+
                       return (
                         <button
-                          key={colorName}
+                          key={colObj.name}
                           type="button"
-                          onClick={() => handleSelectColor(colorName)}
+                          onClick={() => handleSelectColor(colObj.name)}
                           className={`snap-start shrink-0 w-[112px] h-[132px] p-2.5 rounded-xl border-2 text-left flex flex-col justify-between transition cursor-pointer ${
                             isActive
                               ? "border-sky-700 bg-sky-50/40 text-gray-900"
@@ -929,14 +1173,24 @@ const ProductDetail = ({ onAddToCart }) => {
                           <div className="flex-1 flex items-center justify-center">
                             <span
                               style={{
-                                backgroundColor: getColorSwatch(colorName),
+                                backgroundColor: getColorSwatch(
+                                  colObj.name,
+                                  colObj.hex
+                                ),
                               }}
                               className="w-14 h-14 rounded-full border border-black/15 shadow-inner shrink-0"
                             />
                           </div>
-                          <span className="text-xs font-bold text-gray-900 leading-tight line-clamp-2 pt-1">
-                            {colorName}
-                          </span>
+                          <div className="pt-1">
+                            <span className="block text-xs font-bold text-gray-900 leading-tight line-clamp-1">
+                              {colObj.name}
+                            </span>
+                            {colOutOfStock && (
+                              <span className="block text-[10px] font-semibold text-red-600 leading-tight">
+                                Out of stock
+                              </span>
+                            )}
+                          </div>
                         </button>
                       );
                     })}
@@ -957,10 +1211,16 @@ const ProductDetail = ({ onAddToCart }) => {
                   <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                     {productVariants.map((variant, idx) => {
                       const isSelected = selectedVariantIdx === idx;
-                      const vPrice = Math.max(
-                        0,
-                        basePrice + parseStrictNumber(variant.priceDelta, 0)
-                      );
+                      const vPrice =
+                        variant.price !== undefined && variant.price !== null
+                          ? Math.max(
+                              0,
+                              parseStrictNumber(variant.price, basePrice)
+                            )
+                          : Math.max(
+                              0,
+                              basePrice + parseStrictNumber(variant.priceDelta, 0)
+                            );
                       const vMrp =
                         variant.mrp && parseStrictNumber(variant.mrp, 0) > vPrice
                           ? parseStrictNumber(variant.mrp, 0)
@@ -1004,6 +1264,26 @@ const ProductDetail = ({ onAddToCart }) => {
                       );
                     })}
                   </div>
+                </div>
+              )}
+
+              {/* Key Highlights */}
+              {highlightsList.length > 0 && (
+                <div className="pt-2 border-t border-gray-100 space-y-1.5">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
+                    Key Highlights
+                  </p>
+                  <ul className="space-y-1">
+                    {highlightsList.map((point, i) => (
+                      <li
+                        key={i}
+                        className="flex items-start gap-2 text-xs text-gray-700"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                        <span>{point}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

@@ -182,10 +182,7 @@ const getProductVariants = (
           String(opt.label || "").trim() || [ram, rom].filter(Boolean).join(" + ");
         if (!label) return null;
 
-        const vPrice = Math.max(
-          0,
-          parseStrictNumber(opt.price, basePrice)
-        );
+        const vPrice = Math.max(0, parseStrictNumber(opt.price, basePrice));
         const vMrp =
           opt.mrp !== undefined &&
           opt.mrp !== null &&
@@ -474,17 +471,25 @@ const Products = () => {
   }, []);
 
   const fetchProducts = useCallback(
-    async ({ showRefreshToast = false, forceSpinner = false } = {}) => {
+    async ({
+      showRefreshToast = false,
+      forceSpinner = false,
+      silent = false,
+    } = {}) => {
       const hasExistingItems = forceSpinner
         ? false
         : readCachedProducts().length > 0;
-      if (!hasExistingItems) {
+      if (!hasExistingItems && !silent) {
         setLoading(true);
       }
-      setErrorMsg("");
+      if (!silent) {
+        setErrorMsg("");
+      }
 
       try {
-        const { data } = await api.get("/admin/products");
+        const { data } = await api.get("/admin/products", {
+          params: { _t: Date.now() },
+        });
         const list = Array.isArray(data?.products)
           ? data.products
           : Array.isArray(data)
@@ -492,10 +497,20 @@ const Products = () => {
           : [];
         setProducts(list);
         writeCachedProducts(list);
+
+        setSelectedProduct((prev) => {
+          if (!prev) return null;
+          const match = list.find(
+            (p, i) => getProductId(p, i) === prev._resolvedId
+          );
+          return match ? { ...match, _resolvedId: prev._resolvedId } : prev;
+        });
+
         if (showRefreshToast) {
           notify("Catalog database se refresh ho gaya.");
         }
       } catch (err) {
+        if (silent) return;
         const status = err?.response?.status;
         if (status === 401 || status === 403) {
           setErrorMsg(
@@ -509,7 +524,9 @@ const Products = () => {
           );
         }
       } finally {
-        setLoading(false);
+        if (!silent) {
+          setLoading(false);
+        }
       }
     },
     [notify]
@@ -520,6 +537,20 @@ const Products = () => {
       showRefreshToast: false,
       forceSpinner: initialCached.length === 0,
     });
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        fetchProducts({ silent: true });
+      }
+    };
+
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+
+    return () => {
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+    };
   }, [fetchProducts, initialCached.length]);
 
   const openDetailModal = (item, itemId) => {
