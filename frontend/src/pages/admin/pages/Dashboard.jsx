@@ -12,25 +12,32 @@ import {
 import api from "../../../api/axios";
 
 const DASHBOARD_CACHE_KEY = "zd_admin_dashboard_cache_v1";
+const CACHE_TTL_MS = 30000;
 
 const readDashboardCache = () => {
   try {
     const raw = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
-    if (!raw) return { products: [], orders: [], customersCount: 0 };
+    if (!raw) {
+      return { products: [], orders: [], customersCount: 0, updatedAt: 0 };
+    }
     const parsed = JSON.parse(raw);
     return {
       products: Array.isArray(parsed?.products) ? parsed.products : [],
       orders: Array.isArray(parsed?.orders) ? parsed.orders : [],
       customersCount: Number(parsed?.customersCount) || 0,
+      updatedAt: Number(parsed?.updatedAt) || 0,
     };
   } catch {
-    return { products: [], orders: [], customersCount: 0 };
+    return { products: [], orders: [], customersCount: 0, updatedAt: 0 };
   }
 };
 
 const writeDashboardCache = (payload) => {
   try {
-    sessionStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(payload));
+    sessionStorage.setItem(
+      DASHBOARD_CACHE_KEY,
+      JSON.stringify({ ...payload, updatedAt: Date.now() })
+    );
   } catch {
     // Ignore storage quota errors
   }
@@ -151,90 +158,143 @@ const Dashboard = () => {
   const [errorMsg, setErrorMsg] = useState("");
   const [activeIdx, setActiveIdx] = useState(null);
 
+  const inFlightRef = useRef(false);
+  const didMountFetchRef = useRef(false);
   const latestSnapshotRef = useRef({
     products: initialCache.products,
     orders: initialCache.orders,
     customersCount: initialCache.customersCount,
+    updatedAt: initialCache.updatedAt,
   });
 
   useEffect(() => {
     latestSnapshotRef.current = {
+      ...latestSnapshotRef.current,
       products,
       orders,
       customersCount: apiCustomersCount,
     };
   }, [products, orders, apiCustomersCount]);
 
-  const fetchDashboardData = useCallback(async ({ showSpinner = false } = {}) => {
-    if (showSpinner) setLoading(true);
-    setErrorMsg("");
+  const fetchDashboardData = useCallback(
+    async ({ showSpinner = false, force = false } = {}) => {
+      if (inFlightRef.current && !force) return;
 
-    try {
-      const [productsRes, ordersRes, customersRes] = await Promise.allSettled([
-        api.get("/admin/products"),
-        api.get("/admin/orders").catch(() => api.get("/orders")),
-        api.get("/admin/customers"),
-      ]);
+      const hasData =
+        latestSnapshotRef.current.products.length > 0 ||
+        latestSnapshotRef.current.orders.length > 0;
+      const isCacheFresh =
+        !force &&
+        hasData &&
+        Date.now() - (latestSnapshotRef.current.updatedAt || 0) < CACHE_TTL_MS;
 
-      let nextProducts = latestSnapshotRef.current.products;
-      if (productsRes.status === "fulfilled") {
-        nextProducts = extractList(productsRes.value?.data, [
-          "products",
-          "items",
-        ]);
-        setProducts(nextProducts);
+      if (isCacheFresh) {
+        setLoading(false);
+        return;
       }
 
-      let nextOrders = latestSnapshotRef.current.orders;
-      if (ordersRes.status === "fulfilled") {
-        nextOrders = extractList(ordersRes.value?.data, ["orders", "data"]);
-        setOrders(nextOrders);
-      }
+      inFlightRef.current = true;
+      if (showSpinner) setLoading(true);
+      setErrorMsg("");
 
-      let nextCustomersCount = latestSnapshotRef.current.customersCount;
-      if (customersRes.status === "fulfilled") {
-        const custData = customersRes.value?.data;
-        const custList = extractList(custData, [
-          "customers",
-          "users",
-          "data",
-        ]);
-        nextCustomersCount =
-          typeof custData?.total === "number"
-            ? custData.total
-            : typeof custData?.count === "number"
-            ? custData.count
-            : custList.length;
-        setApiCustomersCount(nextCustomersCount);
-      }
+      let failedCount = 0;
 
-      if (
-        productsRes.status === "rejected" &&
-        ordersRes.status === "rejected"
-      ) {
-        const err = productsRes.reason || ordersRes.reason;
-        setErrorMsg(
-          err?.response?.data?.message ||
-            "Dashboard ka live data load nahi ho paaya. Backend API check karein."
-        );
-      } else {
+      const persistLatest = () => {
+        const nowTs = Date.now();
         const snapshot = {
-          products: nextProducts,
-          orders: nextOrders,
-          customersCount: nextCustomersCount,
+          products: latestSnapshotRef.current.products,
+          orders: latestSnapshotRef.current.orders,
+          customersCount: latestSnapshotRef.current.customersCount,
+          updatedAt: nowTs,
         };
         latestSnapshotRef.current = snapshot;
         writeDashboardCache(snapshot);
+      };
+
+      const ordersTask = api
+        .get("/admin/orders")
+        .catch(() => api.get("/orders"))
+        .then((res) => {
+          const list = extractList(res?.data, ["orders", "data"]);
+          setOrders(list);
+          latestSnapshotRef.current = {
+            ...latestSnapshotRef.current,
+            orders: list,
+          };
+          persistLatest();
+        })
+        .catch(() => {
+          failedCount += 1;
+        });
+
+      const customersTask = api
+        .get("/admin/customers")
+        .then((res) => {
+          const custData = res?.data;
+          const custList = extractList(custData, [
+            "customers",
+            "users",
+            "data",
+          ]);
+          const count =
+            typeof custData?.total === "number"
+              ? custData.total
+              : typeof custData?.count === "number"
+              ? custData.count
+              : custList.length;
+          setApiCustomersCount(count);
+          latestSnapshotRef.current = {
+            ...latestSnapshotRef.current,
+            customersCount: count,
+          };
+          persistLatest();
+        })
+        .catch(() => {
+          // Optional count
+        });
+
+      const productsTask = api
+        .get("/admin/products")
+        .then((res) => {
+          const list = extractList(res?.data, ["products", "items"]);
+          setProducts(list);
+          latestSnapshotRef.current = {
+            ...latestSnapshotRef.current,
+            products: list,
+          };
+          persistLatest();
+        })
+        .catch(() => {
+          failedCount += 1;
+        });
+
+      Promise.all([ordersTask, customersTask]).finally(() => {
+        setLoading(false);
+      });
+
+      try {
+        await Promise.all([ordersTask, customersTask, productsTask]);
+        if (failedCount >= 2) {
+          setErrorMsg(
+            "Dashboard ka live data load nahi ho paaya. Backend API check karein."
+          );
+        }
+      } finally {
+        inFlightRef.current = false;
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
+    if (didMountFetchRef.current) return;
+    didMountFetchRef.current = true;
+    const hasInitial =
+      initialCache.products.length > 0 || initialCache.orders.length > 0;
     fetchDashboardData({
-      showSpinner:
-        initialCache.products.length === 0 && initialCache.orders.length === 0,
+      showSpinner: !hasInitial,
+      force: false,
     });
   }, [fetchDashboardData, initialCache.products.length, initialCache.orders.length]);
 
@@ -386,7 +446,6 @@ const Dashboard = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header + Quick Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-gray-900">
@@ -401,7 +460,9 @@ const Dashboard = () => {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => fetchDashboardData({ showSpinner: true })}
+            onClick={() =>
+              fetchDashboardData({ showSpinner: true, force: true })
+            }
             disabled={loading}
             className="inline-flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-800 border border-gray-300 text-xs sm:text-sm font-bold px-3.5 py-2 rounded-lg transition cursor-pointer disabled:opacity-60"
           >
@@ -433,7 +494,6 @@ const Dashboard = () => {
         </div>
       )}
 
-      {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between">
@@ -509,7 +569,6 @@ const Dashboard = () => {
         </Link>
       </div>
 
-      {/* Graph + Category Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 bg-white rounded-xl border border-gray-200 p-4 sm:p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -660,7 +719,6 @@ const Dashboard = () => {
           </div>
         </div>
 
-        {/* Category Stock Summary */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 shadow-sm flex flex-col justify-between">
           <div>
             <h2 className="text-base sm:text-lg font-extrabold text-gray-900">
@@ -712,7 +770,6 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* 5 Recent Orders */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div>
@@ -740,7 +797,8 @@ const Dashboard = () => {
         ) : (
           <div className="divide-y divide-gray-100">
             {recentOrders.map((ord, idx) => {
-              const ordId = ord.orderNumber || ord.id || ord._id || `ord_${idx + 1}`;
+              const ordId =
+                ord.orderNumber || ord.id || ord._id || `ord_${idx + 1}`;
               const custName =
                 ord.customerName ||
                 ord.customer?.name ||
@@ -751,7 +809,11 @@ const Dashboard = () => {
               const itemsCount = Array.isArray(ord.items)
                 ? ord.items.reduce(
                     (sum, it) =>
-                      sum + Math.max(1, Math.floor(toSafeNumber(it?.qty ?? it?.quantity, 1) || 1)),
+                      sum +
+                      Math.max(
+                        1,
+                        Math.floor(toSafeNumber(it?.qty ?? it?.quantity, 1) || 1)
+                      ),
                     0
                   )
                 : 1;

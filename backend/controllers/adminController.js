@@ -10,18 +10,27 @@ const emptyStats = () => ({
   deliveredOrders: 0,
   cancelledOrders: 0,
   totalSpend: 0,
-  orders: [],
 });
 
 // GET /api/admin/customers
 export const getCustomers = async (req, res) => {
   try {
+    res.set(
+      "Cache-Control",
+      "no-store, no-cache, must-revalidate, proxy-revalidate"
+    );
+
     const [customers, orders] = await Promise.all([
       User.find({ role: "customer" })
         .select("-password")
         .sort({ createdAt: -1 })
         .lean(),
-      Order.find({}).sort({ createdAt: -1 }).lean(),
+      Order.find({})
+        .select(
+          "user userId customerId customerEmail email customerPhone phone status items totalAmount total createdAt"
+        )
+        .sort({ createdAt: -1 })
+        .lean(),
     ]);
 
     const idToCustomerId = new Map();
@@ -73,7 +82,10 @@ export const getCustomers = async (req, res) => {
             0
           )
         : 0;
-      const amount = Math.max(0, Number(ord.totalAmount ?? ord.total ?? 0) || 0);
+      const amount = Math.max(
+        0,
+        Number(ord.totalAmount ?? ord.total ?? 0) || 0
+      );
 
       entry.ordersCount += 1;
       if (status !== "cancelled") {
@@ -86,7 +98,6 @@ export const getCustomers = async (req, res) => {
       if (status === "cancelled") {
         entry.cancelledOrders += 1;
       }
-      entry.orders.push(ord);
     }
 
     const enrichedCustomers = customers.map((cust) => ({

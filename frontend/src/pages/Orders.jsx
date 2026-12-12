@@ -258,8 +258,9 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
     const sourceList = hasFetchedBackend ? backendOrders : propNormalized;
     const map = new Map();
 
-    sourceList.forEach((ord) => {
-      map.set(ord.id, ord);
+    sourceList.forEach((ord, idx) => {
+      const dedupeKey = ord.dbId ? `db:${ord.dbId}` : `id:${ord.id}-${idx}`;
+      map.set(dedupeKey, ord);
     });
 
     return Array.from(map.values()).map((ord) => {
@@ -639,7 +640,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
           </div>
         ) : (
           <div className="space-y-5">
-            {filteredOrders.map((order) => {
+            {filteredOrders.map((order, orderIdx) => {
               const statusLower = String(order.status || "").toLowerCase();
               const isCancelled = statusLower === "cancelled";
               const isDelivered = statusLower === "delivered";
@@ -650,10 +651,11 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               const activeStepIndex = getActiveStepIndex(order.status);
               const hasTracking = Boolean(order.trackingNumber);
               const isCopied = copiedTrackingId === order.id;
+              const orderCardKey = `${order.dbId || ""}-${order.id}-${orderIdx}`;
 
               return (
                 <div
-                  key={order.id}
+                  key={orderCardKey}
                   className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden hover:border-orange-300 transition"
                 >
                   <div className="bg-gradient-to-r from-[#131921] via-[#232F3E] to-[#131921] text-white px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -742,7 +744,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
 
                           return (
                             <div
-                              key={step.key}
+                              key={`${orderCardKey}-step-${step.key}`}
                               className={`rounded-xl border px-3 py-2 text-xs transition ${
                                 isCurrent
                                   ? "bg-white border-orange-500 text-gray-900 ring-1 ring-orange-500/25 shadow-2xs"
@@ -865,7 +867,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                         const lineTotal = unitPrice * qty;
                         return (
                           <div
-                            key={`${order.id}-${item._id || idx}`}
+                            key={`${orderCardKey}-item-${item._id || item.productId || "it"}-${idx}`}
                             className="flex items-center gap-3.5 border border-gray-200/80 rounded-xl p-3 bg-gray-50/60 hover:bg-white transition"
                           >
                             <Link
