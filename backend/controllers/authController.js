@@ -31,6 +31,17 @@ const regenerateSession = (req) =>
     });
   });
 
+const saveSession = (req) =>
+  new Promise((resolve, reject) => {
+    if (!req.session || typeof req.session.save !== "function") {
+      return resolve();
+    }
+    req.session.save((err) => {
+      if (err) return reject(err);
+      return resolve();
+    });
+  });
+
 // POST /api/auth/register
 export const registerUser = async (req, res) => {
   try {
@@ -100,6 +111,7 @@ export const registerUser = async (req, res) => {
     req.session.userId = String(user._id);
     req.session.role = safeUser.role;
     req.session.user = safeUser;
+    await saveSession(req);
 
     return res.status(201).json({
       ok: true,
@@ -166,6 +178,7 @@ export const loginUser = async (req, res) => {
     req.session.userId = String(user._id);
     req.session.role = safeUser.role;
     req.session.user = safeUser;
+    await saveSession(req);
 
     return res.status(200).json({
       ok: true,
@@ -195,6 +208,7 @@ export const getMe = async (req, res) => {
       req.session.userId = null;
       req.session.role = null;
       req.session.user = null;
+      await saveSession(req);
       return res.status(200).json({
         ok: true,
         user: null,
@@ -204,6 +218,7 @@ export const getMe = async (req, res) => {
     const safeUser = sanitizeUser(user);
     req.session.role = safeUser.role;
     req.session.user = safeUser;
+    await saveSession(req);
 
     return res.status(200).json({
       ok: true,
@@ -228,7 +243,10 @@ export const updateProfile = async (req, res) => {
       email !== undefined
         ? String(email).trim().toLowerCase()
         : req.user.email || "";
-    const cleanAddress = String(address ?? req.user.address).trim();
+    const cleanAddress =
+      String(address ?? req.user.address).trim() ||
+      req.user.address ||
+      DEFAULT_ADDRESS;
     const cleanPincode =
       pincode !== undefined
         ? normalizePincode(pincode, "")
@@ -262,18 +280,33 @@ export const updateProfile = async (req, res) => {
       });
     }
 
-    req.user.name = cleanName;
-    req.user.phone = cleanPhone;
-    req.user.email = cleanEmail;
-    req.user.address = cleanAddress || req.user.address || DEFAULT_ADDRESS;
+    const updateFields = {
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+      address: cleanAddress,
+    };
     if (pincode !== undefined) {
-      req.user.pincode = cleanPincode;
+      updateFields.pincode = cleanPincode;
     }
 
-    const updatedUser = await req.user.save();
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $set: updateFields },
+      { new: true, runValidators: true }
+    ).select("-password");
+
+    if (!updatedUser) {
+      return res.status(404).json({
+        ok: false,
+        message: "User not found",
+      });
+    }
+
     const safeUser = sanitizeUser(updatedUser);
     req.session.role = safeUser.role;
     req.session.user = safeUser;
+    await saveSession(req);
 
     return res.status(200).json({
       ok: true,

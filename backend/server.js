@@ -5,6 +5,7 @@ import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import session from "express-session";
+import MongoStore from "connect-mongo";
 import connectDB from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
@@ -17,18 +18,22 @@ if (!process.env.SESSION_SECRET) {
   );
 }
 
+if (!process.env.MONGO_URI) {
+  console.warn(
+    "Warning: MONGO_URI is not set in .env. Session store requires MONGO_URI."
+  );
+}
+
 connectDB();
 
 const app = express();
 const isProd = process.env.NODE_ENV === "production";
 
-if (isProd) {
-  app.set("trust proxy", 1);
-}
+app.set("trust proxy", 1);
 
 const envOrigins = String(process.env.CLIENT_URL || "")
   .split(",")
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
 const allowedOrigins = Array.from(
@@ -38,7 +43,8 @@ const allowedOrigins = Array.from(
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin)) {
+      const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+      if (!origin || allowedOrigins.includes(cleanOrigin)) {
         return callback(null, true);
       }
       return callback(new Error("Not allowed by CORS"));
@@ -51,20 +57,28 @@ app.use(express.json({ limit: "15mb" }));
 app.use(express.urlencoded({ extended: true, limit: "15mb" }));
 app.use(cookieParser());
 
-app.use(
-  session({
-    name: "zd.sid",
-    secret: process.env.SESSION_SECRET || "dev_only_change_in_prod",
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      httpOnly: true,
-      sameSite: isProd ? "none" : "lax",
-      secure: isProd,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    },
-  })
-);
+const sessionConfig = {
+  name: "zd.sid",
+  secret: process.env.SESSION_SECRET || "dev_only_change_in_prod",
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: isProd ? "none" : "lax",
+    secure: isProd,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  },
+};
+
+if (process.env.MONGO_URI) {
+  sessionConfig.store = MongoStore.create({
+    mongoUrl: process.env.MONGO_URI,
+    collectionName: "sessions",
+    ttl: 7 * 24 * 60 * 60,
+  });
+}
+
+app.use(session(sessionConfig));
 
 app.get("/", (req, res) => {
   res.json({ ok: true, message: "ZD Mobile & Accessories API is running" });
