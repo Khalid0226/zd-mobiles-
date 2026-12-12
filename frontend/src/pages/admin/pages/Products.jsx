@@ -69,7 +69,11 @@ const COLOR_DOT_MAP = {
   gray: "#6b7280",
 };
 
-const getColorSwatch = (label = "") => {
+const getColorSwatch = (label = "", customHex = "") => {
+  const cleanHex = String(customHex || "").trim();
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(cleanHex)) {
+    return cleanHex;
+  }
   const lower = String(label).toLowerCase();
   for (const [key, hex] of Object.entries(COLOR_DOT_MAP)) {
     if (lower.includes(key)) return hex;
@@ -102,8 +106,24 @@ const getProductMrp = (item, priceVal) =>
 
 const getProductId = (item, idx) => String(item?._id || item?.id || idx);
 
-const getColorImageLookup = (colorImages, colorName) => {
-  if (!colorImages || !colorName) return "";
+const getColorOptionByName = (item, colorName) => {
+  if (!item || !colorName || !Array.isArray(item.colorOptions)) return null;
+  const target = String(colorName).trim().toLowerCase();
+  return (
+    item.colorOptions.find(
+      (c) => String(c?.name || c?.color || "").trim().toLowerCase() === target
+    ) || null
+  );
+};
+
+const getColorImageLookup = (item, colorName) => {
+  if (!item || !colorName) return "";
+  const colObj = getColorOptionByName(item, colorName);
+  if (colObj?.image && String(colObj.image).trim()) {
+    return String(colObj.image).trim();
+  }
+  const colorImages = item.colorImages;
+  if (!colorImages) return "";
   if (colorImages instanceof Map) {
     return String(colorImages.get(colorName) || "").trim();
   }
@@ -115,6 +135,11 @@ const getColorImageLookup = (colorImages, colorName) => {
 
 const getProductColors = (item) => {
   if (!item) return [];
+  const fromColorOptions = Array.isArray(item.colorOptions)
+    ? item.colorOptions
+        .map((c) => String(c?.name || c?.color || "").trim())
+        .filter(Boolean)
+    : [];
   const list = Array.isArray(item.colors)
     ? item.colors.map((c) => String(c).trim()).filter(Boolean)
     : typeof item.colors === "string"
@@ -124,11 +149,71 @@ const getProductColors = (item) => {
         .filter(Boolean)
     : [];
   const primary = item.color ? String(item.color).trim() : "";
-  return Array.from(new Set([primary, ...list].filter(Boolean)));
+  return Array.from(
+    new Set([primary, ...fromColorOptions, ...list].filter(Boolean))
+  );
 };
 
-const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 0) => {
-  if (!item || !Array.isArray(item.variants)) return [];
+const getProductVariants = (
+  item,
+  basePrice = 0,
+  baseMrp = 0,
+  stockVal = 0,
+  selectedColorName = ""
+) => {
+  if (!item) return [];
+
+  const colObj = getColorOptionByName(item, selectedColorName);
+  const rawRamRom = Array.isArray(colObj?.ramRomOptions)
+    ? colObj.ramRomOptions
+    : [];
+
+  if (rawRamRom.length > 0) {
+    const colStock = Math.max(
+      0,
+      Math.floor(parseStrictNumber(colObj?.stock, stockVal))
+    );
+    return rawRamRom
+      .map((opt) => {
+        if (!opt || typeof opt !== "object") return null;
+        const ram = String(opt.ram || "").trim();
+        const rom = String(opt.rom || "").trim();
+        const label =
+          String(opt.label || "").trim() || [ram, rom].filter(Boolean).join(" + ");
+        if (!label) return null;
+
+        const vPrice = Math.max(
+          0,
+          parseStrictNumber(opt.price, basePrice)
+        );
+        const vMrp =
+          opt.mrp !== undefined &&
+          opt.mrp !== null &&
+          String(opt.mrp).trim() !== ""
+            ? Math.max(0, parseStrictNumber(opt.mrp, 0))
+            : baseMrp > vPrice
+            ? baseMrp
+            : 0;
+
+        const vStock = Math.max(
+          0,
+          Math.floor(parseStrictNumber(opt.stock, colStock))
+        );
+
+        return {
+          label,
+          price: vPrice,
+          priceDelta: vPrice - basePrice,
+          mrp: vMrp,
+          stock: vStock,
+          inStock: vStock > 0,
+          image: String(opt.image || "").trim(),
+        };
+      })
+      .filter(Boolean);
+  }
+
+  if (!Array.isArray(item.variants)) return [];
   return item.variants
     .map((v) => {
       if (!v) return null;
@@ -137,10 +222,12 @@ const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 0) => {
         if (!cleanLabel) return null;
         return {
           label: cleanLabel,
+          price: basePrice,
           priceDelta: 0,
           mrp: baseMrp,
           stock: stockVal,
           inStock: stockVal > 0,
+          image: "",
         };
       }
       const label = String(v.label || v.name || "").trim();
@@ -176,10 +263,12 @@ const getProductVariants = (item, basePrice = 0, baseMrp = 0, stockVal = 0) => {
 
       return {
         label,
+        price: Math.max(0, basePrice + delta),
         priceDelta: delta,
         mrp: vMrp,
         stock: cappedStock,
         inStock: cappedStock > 0,
+        image: String(v.image || "").trim(),
       };
     })
     .filter(Boolean);
@@ -196,7 +285,7 @@ const getGalleryImages = (item, preferredColor = "") => {
     .filter(Boolean);
 
   const uniqueGallery = Array.from(new Set(baseImages));
-  const mappedImg = getColorImageLookup(item.colorImages, preferredColor);
+  const mappedImg = getColorImageLookup(item, preferredColor);
 
   if (mappedImg) {
     return [mappedImg, ...uniqueGallery.filter((img) => img !== mappedImg)];
@@ -265,10 +354,10 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
       "Variants",
       variants
         .map((v) => {
-          const vPrice = Math.max(
-            0,
-            priceVal + parseStrictNumber(v.priceDelta, 0)
-          );
+          const vPrice =
+            v.price !== undefined
+              ? Math.max(0, parseStrictNumber(v.price, priceVal))
+              : Math.max(0, priceVal + parseStrictNumber(v.priceDelta, 0));
           return `${v.label} (₹${vPrice.toLocaleString("en-IN")} • Stock: ${
             v.stock
           })`;
@@ -326,6 +415,7 @@ const getTechnicalSpecsRows = (item, resolvedId, priceVal, mrpVal, stockVal) => 
     "color",
     "colors",
     "colorImages",
+    "colorOptions",
     "variants",
     "variant",
     "storage",
@@ -442,6 +532,7 @@ const Products = () => {
 
   const handleSelectModalColor = (colorName) => {
     setModalSelectedColor(colorName);
+    setModalSelectedVariantIdx(0);
     setActiveImageIdx(0);
   };
 
@@ -469,7 +560,11 @@ const Products = () => {
         const next = prev.map((prod, idx) => {
           if (getProductId(prod, idx) !== itemId) return prod;
           return updatedServerProduct
-            ? { ...prod, ...updatedServerProduct, stock: updatedServerProduct.stock ?? nextStock }
+            ? {
+                ...prod,
+                ...updatedServerProduct,
+                stock: updatedServerProduct.stock ?? nextStock,
+              }
             : { ...prod, stock: nextStock };
         });
         writeCachedProducts(next);
@@ -480,7 +575,12 @@ const Products = () => {
         if (!prev || prev._resolvedId !== itemId) return prev;
         const resolvedNextStock =
           updatedServerProduct?.stock !== undefined
-            ? Math.max(0, Math.floor(parseStrictNumber(updatedServerProduct.stock, nextStock)))
+            ? Math.max(
+                0,
+                Math.floor(
+                  parseStrictNumber(updatedServerProduct.stock, nextStock)
+                )
+              )
             : nextStock;
         return {
           ...prev,
@@ -602,6 +702,14 @@ const Products = () => {
     filteredProducts.length
   );
 
+  const selectedColorObj = useMemo(
+    () =>
+      selectedProduct
+        ? getColorOptionByName(selectedProduct, modalSelectedColor)
+        : null,
+    [selectedProduct, modalSelectedColor]
+  );
+
   const baseSelectedPrice = selectedProduct
     ? getProductPrice(selectedProduct)
     : 0;
@@ -612,6 +720,13 @@ const Products = () => {
     ? Math.max(0, Math.floor(parseStrictNumber(selectedProduct.stock, 0)))
     : 0;
 
+  const effectiveColorStock = selectedColorObj
+    ? Math.max(
+        0,
+        Math.floor(parseStrictNumber(selectedColorObj.stock, selectedStock))
+      )
+    : selectedStock;
+
   const modalVariants = useMemo(
     () =>
       selectedProduct
@@ -619,31 +734,36 @@ const Products = () => {
             selectedProduct,
             baseSelectedPrice,
             baseSelectedMrp,
-            selectedStock
+            effectiveColorStock,
+            modalSelectedColor
           )
         : [],
-    [selectedProduct, baseSelectedPrice, baseSelectedMrp, selectedStock]
+    [
+      selectedProduct,
+      baseSelectedPrice,
+      baseSelectedMrp,
+      effectiveColorStock,
+      modalSelectedColor,
+    ]
   );
 
   const activeVariant = modalVariants[modalSelectedVariantIdx] || null;
   const availableModalStock = activeVariant
     ? Math.max(
         0,
-        Math.min(
-          selectedStock,
-          Math.floor(parseStrictNumber(activeVariant.stock, selectedStock))
-        )
+        Math.floor(parseStrictNumber(activeVariant.stock, effectiveColorStock))
       )
-    : selectedStock;
+    : effectiveColorStock;
 
-  const selectedPrice = Math.max(
-    0,
-    baseSelectedPrice + parseStrictNumber(activeVariant?.priceDelta, 0)
-  );
+  const selectedPrice = activeVariant
+    ? Math.max(0, parseStrictNumber(activeVariant.price, baseSelectedPrice))
+    : baseSelectedPrice;
+
   const selectedMrp =
     activeVariant?.mrp && parseStrictNumber(activeVariant.mrp, 0) > selectedPrice
       ? parseStrictNumber(activeVariant.mrp, 0)
       : baseSelectedMrp;
+
   const discountPct =
     selectedMrp > selectedPrice && selectedMrp > 0
       ? Math.round(((selectedMrp - selectedPrice) / selectedMrp) * 100)
@@ -662,7 +782,11 @@ const Products = () => {
     [selectedProduct, modalSelectedColor]
   );
 
-  const mainImage = gallery[activeImageIdx] || gallery[0] || "";
+  const mainImage =
+    (activeVariant?.image && activeVariant.image.trim()) ||
+    gallery[activeImageIdx] ||
+    gallery[0] ||
+    "";
 
   const descriptionText = useMemo(
     () => (selectedProduct ? getProductDescription(selectedProduct) : ""),
@@ -685,12 +809,7 @@ const Products = () => {
             availableModalStock
           )
         : [],
-    [
-      selectedProduct,
-      selectedPrice,
-      selectedMrp,
-      availableModalStock,
-    ]
+    [selectedProduct, selectedPrice, selectedMrp, availableModalStock]
   );
 
   const hasRating =
@@ -1188,6 +1307,10 @@ const Products = () => {
                           <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                             {modalColors.map((cName) => {
                               const active = modalSelectedColor === cName;
+                              const colMeta = getColorOptionByName(
+                                selectedProduct,
+                                cName
+                              );
                               return (
                                 <button
                                   key={cName}
@@ -1202,7 +1325,10 @@ const Products = () => {
                                   <div className="flex-1 flex items-center justify-center">
                                     <span
                                       style={{
-                                        backgroundColor: getColorSwatch(cName),
+                                        backgroundColor: getColorSwatch(
+                                          cName,
+                                          colMeta?.hex
+                                        ),
                                       }}
                                       className="w-16 h-16 rounded-full border border-black/15 shadow-inner shrink-0"
                                     />
@@ -1229,21 +1355,27 @@ const Products = () => {
                           <div className="flex flex-nowrap items-stretch gap-2.5 overflow-x-auto pb-2 snap-x snap-mandatory [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                             {modalVariants.map((v, idx) => {
                               const isSelected = modalSelectedVariantIdx === idx;
-                              const vPrice = Math.max(
-                                0,
-                                baseSelectedPrice +
-                                  parseStrictNumber(v.priceDelta, 0)
-                              );
+                              const vPrice =
+                                v.price !== undefined
+                                  ? Math.max(
+                                      0,
+                                      parseStrictNumber(v.price, baseSelectedPrice)
+                                    )
+                                  : Math.max(
+                                      0,
+                                      baseSelectedPrice +
+                                        parseStrictNumber(v.priceDelta, 0)
+                                    );
                               const vMrp =
                                 v.mrp && parseStrictNumber(v.mrp, 0) > vPrice
                                   ? parseStrictNumber(v.mrp, 0)
                                   : 0;
                               const vStock = Math.max(
                                 0,
-                                Math.min(
-                                  selectedStock,
-                                  Math.floor(
-                                    parseStrictNumber(v.stock, selectedStock)
+                                Math.floor(
+                                  parseStrictNumber(
+                                    v.stock,
+                                    effectiveColorStock
                                   )
                                 )
                               );

@@ -9,6 +9,22 @@ const toNonNegInt = (val, fallback = 0) => {
   return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
 };
 
+const toNonNegNumber = (val, fallback = 0) => {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+};
+
+const toSignedNumber = (val, fallback = 0) => {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return fallback;
+  }
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+};
+
 const escapeRegex = (str = "") =>
   String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -46,8 +62,103 @@ const normalizeColorImagesObject = (rawMap) => {
   );
 };
 
+const normalizeColorOptions = (
+  rawColorOptions = [],
+  basePrice = 0,
+  baseMrp = 0,
+  fallbackStock = 0
+) => {
+  if (!Array.isArray(rawColorOptions)) return [];
+
+  return rawColorOptions
+    .map((col) => {
+      if (!col || typeof col !== "object") return null;
+      const name = String(col.name || col.color || col.label || "").trim();
+      if (!name) return null;
+
+      const hex = String(col.hex || "").trim();
+      const rawColImage = String(col.image || "").trim();
+      const colImage = isSafeMediaUrl(rawColImage) ? rawColImage : "";
+      const colFallbackStock = toNonNegInt(col.stock, fallbackStock);
+
+      const rawRamRomList = Array.isArray(col.ramRomOptions)
+        ? col.ramRomOptions
+        : Array.isArray(col.variants)
+        ? col.variants
+        : [];
+
+      let hasRamRomStock = false;
+      let ramRomStockSum = 0;
+
+      const ramRomOptions = rawRamRomList
+        .map((opt) => {
+          if (!opt || typeof opt !== "object") return null;
+          const ram = String(opt.ram || "").trim();
+          const rom = String(opt.rom || opt.storage || "").trim();
+          const label =
+            String(opt.label || "").trim() ||
+            [ram, rom].filter(Boolean).join(" + ");
+          if (!label) return null;
+
+          const hasExplicitStock =
+            opt.stock !== undefined &&
+            opt.stock !== null &&
+            String(opt.stock).trim() !== "" &&
+            Number.isFinite(Number(opt.stock));
+
+          const optStock = hasExplicitStock
+            ? toNonNegInt(opt.stock, colFallbackStock)
+            : opt.inStock === false
+            ? 0
+            : colFallbackStock;
+
+          if (hasExplicitStock) {
+            hasRamRomStock = true;
+            ramRomStockSum += optStock;
+          }
+
+          const optPrice = toNonNegNumber(opt.price, basePrice);
+          const optMrp = Math.max(optPrice, toNonNegNumber(opt.mrp, baseMrp));
+          const priceDelta =
+            opt.priceDelta !== undefined &&
+            opt.priceDelta !== null &&
+            String(opt.priceDelta).trim() !== ""
+              ? toSignedNumber(opt.priceDelta, 0)
+              : optPrice - basePrice;
+
+          const rawOptImage = String(opt.image || "").trim();
+          const optImage = isSafeMediaUrl(rawOptImage) ? rawOptImage : colImage;
+
+          return {
+            ram,
+            rom,
+            label,
+            price: optPrice,
+            mrp: optMrp,
+            priceDelta,
+            stock: optStock,
+            inStock: optStock > 0,
+            image: optImage,
+          };
+        })
+        .filter(Boolean);
+
+      const finalColorStock = hasRamRomStock ? ramRomStockSum : colFallbackStock;
+
+      return {
+        name,
+        hex,
+        stock: finalColorStock,
+        image: colImage,
+        ramRomOptions,
+      };
+    })
+    .filter(Boolean);
+};
+
 const buildProductPayload = (body = {}) => {
-  const cleanTitle = String(body.title ?? "").trim();
+  const cleanTitle = String(body.title ?? body.name ?? "").trim();
+  const cleanModel = String(body.model ?? "").trim();
   const imagesList = Array.isArray(body.images)
     ? Array.from(
         new Set(
@@ -64,17 +175,37 @@ const buildProductPayload = (body = {}) => {
   const gallery =
     imagesList.length > 0 ? imagesList : primaryImage ? [primaryImage] : [];
 
-  const priceNum = Math.max(0, Number(body.price) || 0);
-  const mrpNum = Math.max(priceNum, Number(body.mrp) || priceNum);
+  const priceNum = toNonNegNumber(body.price, 0);
+  const mrpNum = Math.max(priceNum, toNonNegNumber(body.mrp, priceNum));
   const rawStockNum = toNonNegInt(body.stock, 0);
 
-  const colorsList = Array.isArray(body.colors)
-    ? Array.from(
-        new Set(body.colors.map((c) => String(c || "").trim()).filter(Boolean))
-      )
+  const normalizedColorOptions = normalizeColorOptions(
+    body.colorOptions,
+    priceNum,
+    mrpNum,
+    rawStockNum
+  );
+
+  const colorsFromBody = Array.isArray(body.colors)
+    ? body.colors.map((c) => {
+        if (typeof c === "string") return c.trim();
+        return String(c?.name || c?.color || c?.label || "").trim();
+      })
     : [];
+  const colorsFromOptions = normalizedColorOptions.map((c) => c.name);
+  const colorsList = Array.from(
+    new Set([...colorsFromBody, ...colorsFromOptions].filter(Boolean))
+  );
+
   const primaryColor =
     String(body.color ?? "").trim() || colorsList[0] || "Standard";
+
+  const colorImagesMap = normalizeColorImagesObject(body.colorImages);
+  normalizedColorOptions.forEach((col) => {
+    if (col.image && !colorImagesMap[col.name]) {
+      colorImagesMap[col.name] = col.image;
+    }
+  });
 
   let hasVariantStock = false;
   let variantStockSum = 0;
@@ -115,7 +246,7 @@ const buildProductPayload = (body = {}) => {
 
           return {
             label,
-            priceDelta: Number(v?.priceDelta) || 0,
+            priceDelta: toSignedNumber(v?.priceDelta, 0),
             stock: vStock,
             inStock: vStock > 0,
           };
@@ -123,14 +254,53 @@ const buildProductPayload = (body = {}) => {
         .filter(Boolean)
     : [];
 
-  const finalStockNum = hasVariantStock ? variantStockSum : rawStockNum;
+  const hasColorOptionStock = normalizedColorOptions.some((c) =>
+    Array.isArray(c.ramRomOptions)
+      ? c.ramRomOptions.some((r) => toNonNegInt(r.stock, 0) > 0) || c.stock > 0
+      : c.stock > 0
+  );
+  const colorOptionStockSum = normalizedColorOptions.reduce(
+    (sum, c) => sum + toNonNegInt(c.stock, 0),
+    0
+  );
+
+  const finalStockNum = hasColorOptionStock
+    ? colorOptionStockSum
+    : hasVariantStock
+    ? variantStockSum
+    : rawStockNum;
 
   const highlightsList = Array.isArray(body.highlights)
     ? body.highlights.map((h) => String(h || "").trim()).filter(Boolean)
     : [];
 
+  const rawSpecs =
+    body.specs && typeof body.specs === "object" && !Array.isArray(body.specs)
+      ? body.specs
+      : {};
+
+  const processor = String(body.processor ?? rawSpecs.processor ?? "").trim();
+  const batteryMah = toNonNegInt(
+    body.batteryMah ?? rawSpecs.batteryMah ?? rawSpecs.battery,
+    0
+  );
+  const camera = String(body.camera ?? rawSpecs.camera ?? "").trim();
+  const displayPixel = String(
+    body.displayPixel ?? rawSpecs.displayPixel ?? rawSpecs.pixel ?? rawSpecs.resolution ?? ""
+  ).trim();
+
+  const mergedSpecs = {
+    ...rawSpecs,
+    ...(cleanModel ? { model: cleanModel } : {}),
+    ...(processor ? { processor } : {}),
+    ...(batteryMah > 0 ? { batteryMah } : {}),
+    ...(camera ? { camera } : {}),
+    ...(displayPixel ? { displayPixel } : {}),
+  };
+
   return {
     title: cleanTitle,
+    model: cleanModel,
     brand: String(body.brand ?? "").trim() || "ZD Store",
     category: String(body.category ?? "").trim() || "Smartphones",
     price: priceNum,
@@ -141,10 +311,15 @@ const buildProductPayload = (body = {}) => {
     badge: String(body.badge ?? "").trim() || "HOT DEAL",
     color: primaryColor,
     colors: colorsList,
-    colorImages: normalizeColorImagesObject(body.colorImages),
+    colorImages: colorImagesMap,
+    colorOptions: normalizedColorOptions,
     variants: variantsList,
     storage: String(body.storage ?? "").trim() || "Standard",
     connectivity: String(body.connectivity ?? "").trim() || "Standard",
+    processor,
+    batteryMah,
+    camera,
+    displayPixel,
     warranty:
       String(body.warranty ?? "").trim() ||
       "Brand / Store Warranty Applicable",
@@ -153,10 +328,7 @@ const buildProductPayload = (body = {}) => {
       "1 Main Unit, Accessories & GST Invoice",
     description: String(body.description ?? "").trim(),
     highlights: highlightsList,
-    specs:
-      body.specs && typeof body.specs === "object" && !Array.isArray(body.specs)
-        ? body.specs
-        : {},
+    specs: mergedSpecs,
   };
 };
 
@@ -173,7 +345,12 @@ export const getProducts = async (req, res) => {
     if (search && String(search).trim()) {
       const safeTerm = escapeRegex(String(search).trim().slice(0, 100));
       const safeRegex = new RegExp(safeTerm, "i");
-      filter.$or = [{ title: safeRegex }, { brand: safeRegex }];
+      filter.$or = [
+        { title: safeRegex },
+        { model: safeRegex },
+        { brand: safeRegex },
+        { processor: safeRegex },
+      ];
     }
 
     const products = await Product.find(filter).sort({ createdAt: -1 }).lean();
@@ -243,7 +420,7 @@ export const createProduct = async (req, res) => {
 
     if (
       !payload.title ||
-      req.body?.price === undefined ||
+      (req.body?.price === undefined && payload.price <= 0) ||
       req.body?.price === ""
     ) {
       return res.status(400).json({
@@ -288,7 +465,7 @@ export const updateProduct = async (req, res) => {
 
     if (
       !payload.title ||
-      req.body?.price === undefined ||
+      (req.body?.price === undefined && payload.price <= 0) ||
       req.body?.price === ""
     ) {
       return res.status(400).json({

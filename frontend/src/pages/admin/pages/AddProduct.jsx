@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Link, useNavigate, useParams, useLocation } from "react-router-dom";
 import {
   ArrowLeft,
@@ -21,6 +21,35 @@ const createEmptyVariant = (defaultStock = "10") => ({
   stock: String(defaultStock ?? "10"),
 });
 
+const createEmptyRamRomOption = (
+  basePrice = "",
+  baseMrp = "",
+  defaultStock = "10"
+) => ({
+  ram: "",
+  rom: "",
+  price: String(basePrice ?? ""),
+  mrp: String(baseMrp ?? ""),
+  stock: String(defaultStock ?? "10"),
+  image: "",
+});
+
+const createEmptyColorOption = (
+  colorName = "",
+  basePrice = "",
+  baseMrp = "",
+  defaultStock = "10",
+  image = ""
+) => ({
+  name: colorName,
+  hex: "",
+  stock: String(defaultStock ?? "10"),
+  image: image || "",
+  ramRomOptions: [
+    createEmptyRamRomOption(basePrice, baseMrp, defaultStock),
+  ],
+});
+
 const parseStrictInt = (val, fallback = 0) => {
   if (typeof val === "number") {
     return Number.isFinite(val) ? Math.max(0, Math.floor(val)) : fallback;
@@ -32,8 +61,34 @@ const parseStrictInt = (val, fallback = 0) => {
   return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : fallback;
 };
 
+const buildUniqueColorList = (primaryColor = "", colorsText = "", colorOptions = []) => {
+  const seen = new Set();
+  const result = [];
+
+  const pushColor = (raw) => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(clean);
+  };
+
+  pushColor(primaryColor);
+  String(colorsText || "")
+    .split(",")
+    .forEach(pushColor);
+
+  if (Array.isArray(colorOptions)) {
+    colorOptions.forEach((c) => pushColor(c?.name));
+  }
+
+  return result;
+};
+
 const initialFormState = {
   title: "",
+  model: "",
   brand: "",
   category: "Smartphones",
   price: "",
@@ -43,8 +98,13 @@ const initialFormState = {
   color: "",
   colorsText: "",
   colorImages: {},
+  colorOptions: [],
   storage: "",
   connectivity: "",
+  processor: "",
+  batteryMah: "",
+  camera: "",
+  displayPixel: "",
   warranty: "Brand / Store Warranty Applicable",
   inTheBox: "1 Main Unit, Accessories & GST Invoice",
   description: "",
@@ -120,28 +180,167 @@ const normalizeColorImages = (rawColorImages) => {
   return {};
 };
 
+const extractInitialColorOptions = (
+  found,
+  colorsList = [],
+  colorImagesMap = {},
+  basePrice = "",
+  baseMrp = "",
+  baseStock = 10
+) => {
+  if (Array.isArray(found?.colorOptions) && found.colorOptions.length > 0) {
+    return found.colorOptions
+      .map((col) => {
+        if (!col || typeof col !== "object") return null;
+        const name = String(col.name || col.color || col.label || "").trim();
+        if (!name) return null;
+
+        const colStock = parseStrictInt(col.stock, baseStock);
+        const colImg = String(col.image || colorImagesMap[name] || "").trim();
+        const rawRamRom = Array.isArray(col.ramRomOptions)
+          ? col.ramRomOptions
+          : Array.isArray(col.variants)
+          ? col.variants
+          : [];
+
+        const ramRomOptions =
+          rawRamRom.length > 0
+            ? rawRamRom
+                .map((opt) => {
+                  if (!opt || typeof opt !== "object") return null;
+                  const label = String(opt.label || "").trim();
+                  const splitParts = label
+                    .split("+")
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  const ram = String(opt.ram || splitParts[0] || "").trim();
+                  const rom = String(
+                    opt.rom || opt.storage || splitParts[1] || ""
+                  ).trim();
+                  const optPrice =
+                    opt.price !== undefined &&
+                    opt.price !== null &&
+                    String(opt.price).trim() !== ""
+                      ? String(opt.price)
+                      : String(
+                          (Number(basePrice) || 0) +
+                            (Number(opt.priceDelta) || 0)
+                        );
+                  const optMrp =
+                    opt.mrp !== undefined &&
+                    opt.mrp !== null &&
+                    String(opt.mrp).trim() !== ""
+                      ? String(opt.mrp)
+                      : String(baseMrp);
+                  const optStock = parseStrictInt(opt.stock, colStock);
+
+                  return {
+                    ram,
+                    rom,
+                    price: optPrice,
+                    mrp: optMrp,
+                    stock: String(optStock),
+                    image: String(opt.image || "").trim(),
+                  };
+                })
+                .filter(Boolean)
+            : [
+                createEmptyRamRomOption(
+                  basePrice,
+                  baseMrp,
+                  String(colStock)
+                ),
+              ];
+
+        return {
+          name,
+          hex: String(col.hex || "").trim(),
+          stock: String(colStock),
+          image: colImg,
+          ramRomOptions,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  return colorsList.map((cName) =>
+    createEmptyColorOption(
+      cName,
+      basePrice,
+      baseMrp,
+      String(baseStock),
+      colorImagesMap[cName] || ""
+    )
+  );
+};
+
 const mapProductToFormState = (found) => {
   const existingPrice = Number(found.price ?? found.sellingPrice ?? 0) || 0;
+  const existingMrp = Number(found.mrp ?? found.originalPrice ?? "") || "";
   const existingStock = parseStrictInt(found.stock, 10);
-  const colorsList = Array.isArray(found.colors)
-    ? found.colors.map((c) => String(c).trim()).filter(Boolean)
-    : found.color || found.variant
-    ? [String(found.color || found.variant).trim()]
+  const colorImagesMap = normalizeColorImages(found.colorImages);
+
+  const colorsFromOptions = Array.isArray(found.colorOptions)
+    ? found.colorOptions
+        .map((c) => String(c?.name || c?.color || "").trim())
+        .filter(Boolean)
     : [];
+
+  const colorsList = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(found.colors)
+          ? found.colors.map((c) => String(c).trim()).filter(Boolean)
+          : []),
+        ...colorsFromOptions,
+        ...(found.color || found.variant
+          ? [String(found.color || found.variant).trim()]
+          : []),
+      ].filter(Boolean)
+    )
+  );
+
+  const specsObj =
+    found.specs && typeof found.specs === "object" ? found.specs : {};
 
   return {
     title: found.title || found.name || "",
+    model: found.model || specsObj.model || "",
     brand: found.brand || "",
     category: found.category || "Smartphones",
     price: String(found.price ?? found.sellingPrice ?? ""),
-    mrp: String(found.mrp ?? found.originalPrice ?? ""),
+    mrp: existingMrp ? String(existingMrp) : "",
     stock: String(existingStock),
     badge: found.badge || "HOT DEAL",
     color: found.color || colorsList[0] || "",
     colorsText: colorsList.join(", "),
-    colorImages: normalizeColorImages(found.colorImages),
+    colorImages: colorImagesMap,
+    colorOptions: extractInitialColorOptions(
+      found,
+      colorsList,
+      colorImagesMap,
+      String(found.price ?? found.sellingPrice ?? ""),
+      existingMrp ? String(existingMrp) : "",
+      existingStock
+    ),
     storage: found.storage || found.ram || "",
     connectivity: found.connectivity || found.wattage || found.battery || "",
+    processor: found.processor || specsObj.processor || "",
+    batteryMah:
+      found.batteryMah !== undefined &&
+      found.batteryMah !== null &&
+      Number(found.batteryMah) > 0
+        ? String(found.batteryMah)
+        : specsObj.batteryMah
+        ? String(specsObj.batteryMah)
+        : "",
+    camera: found.camera || specsObj.camera || "",
+    displayPixel:
+      found.displayPixel ||
+      specsObj.displayPixel ||
+      specsObj.pixel ||
+      specsObj.resolution ||
+      "",
     warranty: found.warranty || "Brand / Store Warranty Applicable",
     inTheBox: found.inTheBox || "1 Main Unit, Accessories & GST Invoice",
     description: found.description || found.desc || "",
@@ -234,6 +433,7 @@ const AddProduct = () => {
       ? mapProductToFormState(initialEditProduct)
       : {
           ...initialFormState,
+          colorOptions: [],
           variants: [createEmptyVariant("10")],
           images: [...emptyImages],
         }
@@ -248,6 +448,7 @@ const AddProduct = () => {
       setLoadingProduct(false);
       setFormData({
         ...initialFormState,
+        colorOptions: [],
         variants: [createEmptyVariant("10")],
         images: [...emptyImages],
       });
@@ -331,23 +532,68 @@ const AddProduct = () => {
     };
   }, [decodedId, isEditMode, initialEditProduct]);
 
-  const liveColorList = useMemo(() => {
-    return Array.from(
-      new Set(
-        [
-          formData.color.trim(),
-          ...formData.colorsText
-            .split(",")
-            .map((c) => c.trim())
-            .filter(Boolean),
-        ].filter(Boolean)
-      )
-    );
-  }, [formData.color, formData.colorsText]);
+  const syncColorCardsFromFields = useCallback(
+    (primaryVal, colorsTextVal, { pruneRemoved = false } = {}) => {
+      setFormData((prev) => {
+        const fromInputs = buildUniqueColorList(primaryVal, colorsTextVal, []);
+        const existingByName = new Map(
+          (Array.isArray(prev.colorOptions) ? prev.colorOptions : []).map(
+            (c) => [String(c?.name || "").trim().toLowerCase(), c]
+          )
+        );
+
+        const targetNames = pruneRemoved
+          ? fromInputs
+          : buildUniqueColorList(primaryVal, colorsTextVal, prev.colorOptions);
+
+        const nextOptions = targetNames.map((cName) => {
+          const key = cName.toLowerCase();
+          const existing = existingByName.get(key);
+          const mappedImg = String(prev.colorImages?.[cName] || "").trim();
+          if (existing) {
+            return {
+              ...existing,
+              name: cName,
+              image: existing.image || mappedImg,
+            };
+          }
+          return createEmptyColorOption(
+            cName,
+            prev.price,
+            prev.mrp,
+            prev.stock || "10",
+            mappedImg
+          );
+        });
+
+        return {
+          ...prev,
+          color: primaryVal,
+          colorsText: colorsTextVal,
+          colorOptions: nextOptions,
+        };
+      });
+    },
+    []
+  );
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (errorMsg) setErrorMsg("");
+
+    if (name === "color") {
+      setFormData((prev) => ({ ...prev, color: value }));
+      return;
+    }
+
+    if (name === "colorsText") {
+      setFormData((prev) => ({ ...prev, colorsText: value }));
+      if (value.includes(",")) {
+        syncColorCardsFromFields(formData.color, value, { pruneRemoved: false });
+      }
+      return;
+    }
+
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
@@ -359,6 +605,9 @@ const AddProduct = () => {
         ...(prev.colorImages || {}),
         [colorName]: value,
       },
+      colorOptions: (prev.colorOptions || []).map((col) =>
+        col.name === colorName ? { ...col, image: value } : col
+      ),
     }));
   };
 
@@ -372,6 +621,87 @@ const AddProduct = () => {
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleColorOptionFieldChange = (colorName, field, value) => {
+    if (errorMsg) setErrorMsg("");
+    setFormData((prev) => ({
+      ...prev,
+      colorOptions: (prev.colorOptions || []).map((col) =>
+        col.name === colorName ? { ...col, [field]: value } : col
+      ),
+    }));
+  };
+
+  const handleAddRamRomRow = (colorName) => {
+    if (errorMsg) setErrorMsg("");
+    setFormData((prev) => ({
+      ...prev,
+      colorOptions: (prev.colorOptions || []).map((col) =>
+        col.name === colorName
+          ? {
+              ...col,
+              ramRomOptions: [
+                ...(col.ramRomOptions || []),
+                createEmptyRamRomOption(
+                  prev.price,
+                  prev.mrp,
+                  col.stock || prev.stock || "10"
+                ),
+              ],
+            }
+          : col
+      ),
+    }));
+  };
+
+  const handleRemoveRamRomRow = (colorName, optIdx) => {
+    if (errorMsg) setErrorMsg("");
+    setFormData((prev) => ({
+      ...prev,
+      colorOptions: (prev.colorOptions || []).map((col) => {
+        if (col.name !== colorName) return col;
+        const currentList = col.ramRomOptions || [];
+        if (currentList.length <= 1) {
+          return {
+            ...col,
+            ramRomOptions: [
+              createEmptyRamRomOption(
+                prev.price,
+                prev.mrp,
+                col.stock || prev.stock || "10"
+              ),
+            ],
+          };
+        }
+        return {
+          ...col,
+          ramRomOptions: currentList.filter((_, i) => i !== optIdx),
+        };
+      }),
+    }));
+  };
+
+  const handleRamRomFieldChange = (colorName, optIdx, field, value) => {
+    if (errorMsg) setErrorMsg("");
+    setFormData((prev) => ({
+      ...prev,
+      colorOptions: (prev.colorOptions || []).map((col) => {
+        if (col.name !== colorName) return col;
+        const nextList = (col.ramRomOptions || []).map((opt, i) =>
+          i === optIdx ? { ...opt, [field]: value } : opt
+        );
+        const sumStock = nextList.reduce(
+          (acc, row) => acc + parseStrictInt(row.stock, 0),
+          0
+        );
+        return {
+          ...col,
+          stock: String(sumStock),
+          ramRomOptions: nextList,
+        };
+      }),
+    }));
   };
 
   const handleVariantChange = (idx, field, value) => {
@@ -437,6 +767,7 @@ const AddProduct = () => {
     if (submitting) return;
 
     const cleanTitle = formData.title.trim();
+    const cleanModel = formData.model.trim();
     const trimmedImages = formData.images.map((img) => img.trim());
     const requiredThree = trimmedImages.slice(0, 3);
 
@@ -455,7 +786,11 @@ const AddProduct = () => {
     const mrpNum = Math.max(priceNum, Number(formData.mrp) || priceNum);
     const stockNum = parseStrictInt(formData.stock, 0);
 
-    const parsedColors = liveColorList;
+    const parsedColors = buildUniqueColorList(
+      formData.color,
+      formData.colorsText,
+      formData.colorOptions
+    );
     const primaryColor = parsedColors[0] || formData.color.trim() || "Standard";
 
     const cleanColorImages = {};
@@ -467,6 +802,58 @@ const AddProduct = () => {
         cleanColorImages[cName] = activeGallery[0];
       }
     });
+
+    const parsedColorOptions = (formData.colorOptions || [])
+      .map((col) => {
+        const name = String(col?.name || "").trim();
+        if (!name) return null;
+        const colImage =
+          String(col?.image || cleanColorImages[name] || "").trim();
+
+        const ramRomList = (col?.ramRomOptions || [])
+          .map((opt) => {
+            const ram = String(opt?.ram || "").trim();
+            const rom = String(opt?.rom || "").trim();
+            const label = [ram, rom].filter(Boolean).join(" + ");
+            if (!label) return null;
+            const optPrice = Math.max(
+              0,
+              Number(opt?.price !== "" ? opt.price : priceNum) || priceNum
+            );
+            const optMrp = Math.max(
+              optPrice,
+              Number(opt?.mrp !== "" ? opt.mrp : mrpNum) || mrpNum
+            );
+            const optStock = parseStrictInt(opt?.stock, 0);
+
+            return {
+              ram,
+              rom,
+              label,
+              price: optPrice,
+              mrp: optMrp,
+              priceDelta: optPrice - priceNum,
+              stock: optStock,
+              inStock: optStock > 0,
+              image: String(opt?.image || colImage || "").trim(),
+            };
+          })
+          .filter(Boolean);
+
+        const colStock =
+          ramRomList.length > 0
+            ? ramRomList.reduce((s, r) => s + r.stock, 0)
+            : parseStrictInt(col?.stock, stockNum);
+
+        return {
+          name,
+          hex: String(col?.hex || "").trim(),
+          stock: colStock,
+          image: colImage,
+          ramRomOptions: ramRomList,
+        };
+      })
+      .filter(Boolean);
 
     const parsedVariants = formData.variants
       .map((v) => {
@@ -487,12 +874,31 @@ const AddProduct = () => {
       })
       .filter(Boolean);
 
+    const totalStockFromColors = parsedColorOptions.reduce(
+      (sum, c) => sum + parseStrictInt(c.stock, 0),
+      0
+    );
+    const finalStockNum =
+      parsedColorOptions.length > 0 && totalStockFromColors > 0
+        ? totalStockFromColors
+        : stockNum;
+
+    const processor = formData.processor.trim();
+    const batteryMahNum = parseStrictInt(formData.batteryMah, 0);
+    const camera = formData.camera.trim();
+    const displayPixel = formData.displayPixel.trim();
+
     const highlights = formData.highlightsText
       .split(/\n+/)
       .map((line) => line.trim())
       .filter(Boolean);
 
     const specs = {
+      ...(cleanModel && { model: cleanModel }),
+      ...(processor && { processor }),
+      ...(batteryMahNum > 0 && { batteryMah: batteryMahNum }),
+      ...(camera && { camera }),
+      ...(displayPixel && { displayPixel }),
       ...(primaryColor && { colorVariant: primaryColor }),
       ...(parsedColors.length > 0 && {
         availableColors: parsedColors.join(", "),
@@ -523,20 +929,26 @@ const AddProduct = () => {
 
     const payload = {
       title: cleanTitle,
+      model: cleanModel,
       brand: formData.brand.trim() || "ZD Store",
       category: formData.category,
       price: priceNum,
       mrp: mrpNum,
-      stock: stockNum,
+      stock: finalStockNum,
       image: activeGallery[0],
       images: activeGallery,
       badge: formData.badge.trim() || "HOT DEAL",
       color: primaryColor,
       colors: parsedColors,
       colorImages: cleanColorImages,
+      colorOptions: parsedColorOptions,
       variants: parsedVariants,
       storage: formData.storage.trim() || "Standard",
       connectivity: formData.connectivity.trim() || "Standard",
+      processor,
+      batteryMah: batteryMahNum,
+      camera,
+      displayPixel,
       warranty: formData.warranty.trim() || "Brand / Store Warranty Applicable",
       inTheBox:
         formData.inTheBox.trim() || "1 Main Unit, Accessories & GST Invoice",
@@ -631,7 +1043,7 @@ const AddProduct = () => {
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
             {isEditMode
-              ? "Product details, stock, pricing, colour-wise images, variants, 6 gallery images, aur specifications update karein"
+              ? "Product details, stock, pricing, colour-wise images, RAM/ROM variants, specs, aur gallery update karein"
               : "ZD Mobile & Accessories catalog mein naya product add karein (3 images required, 3 optional)"}
           </p>
         </div>
@@ -657,7 +1069,7 @@ const AddProduct = () => {
                   1. Basic Information &amp; Pricing
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Title, brand, category, badge, stock aur pricing details
+                  Title, model, brand, category, badge, stock aur pricing details
                 </p>
               </div>
               <span className="text-[11px] font-bold text-orange-600 bg-orange-50 px-2.5 py-1 rounded-full">
@@ -665,19 +1077,35 @@ const AddProduct = () => {
               </span>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1.5">
-                Product Title <span className="text-red-600">*</span>
-              </label>
-              <input
-                type="text"
-                name="title"
-                required
-                value={formData.title}
-                onChange={handleChange}
-                placeholder="e.g. Apple iPhone 17 (256 GB)"
-                className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Product Title <span className="text-red-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  name="title"
+                  required
+                  value={formData.title}
+                  onChange={handleChange}
+                  placeholder="e.g. Apple iPhone 17 (256 GB)"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Model Name / Number
+                </label>
+                <input
+                  type="text"
+                  name="model"
+                  value={formData.model}
+                  onChange={handleChange}
+                  placeholder="e.g. SM-S938B / A3290"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -885,14 +1313,14 @@ const AddProduct = () => {
             </div>
           </section>
 
-          {/* Section 3: Colours, Colour-Wise Photos, Variants & Specifications */}
+          {/* Section 3: Colours, Color-Wise RAM/ROM + Stock + Price/MRP, Processor, Battery, Camera & Pixel */}
           <section className="space-y-4">
             <div className="border-b border-gray-100 pb-2.5">
               <h2 className="text-sm font-black uppercase tracking-wider text-gray-900">
-                3. Colours, Colour-Wise Photos, Variants &amp; Specs
+                3. Colours, RAM/ROM Stock &amp; Specs (Processor, Battery, Camera, Pixel)
               </h2>
               <p className="text-xs text-gray-400">
-                Colour options, colour select karne par image switch, RAM/ROM ya size variants, aur box details
+                Har colour ke andar RAM/ROM, stock, price/MRP, photo aur device specs set karein
               </p>
             </div>
 
@@ -906,6 +1334,23 @@ const AddProduct = () => {
                   name="color"
                   value={formData.color}
                   onChange={handleChange}
+                  onBlur={() =>
+                    syncColorCardsFromFields(
+                      formData.color,
+                      formData.colorsText,
+                      { pruneRemoved: false }
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      syncColorCardsFromFields(
+                        formData.color,
+                        formData.colorsText,
+                        { pruneRemoved: false }
+                      );
+                    }
+                  }}
                   placeholder="e.g. Orange"
                   className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                 />
@@ -915,7 +1360,7 @@ const AddProduct = () => {
                 <label className="block text-xs font-bold text-gray-700 mb-1.5">
                   All Colour Options{" "}
                   <span className="text-gray-400 font-medium">
-                    (Comma se alag karein)
+                    (Comma se alag karein / Enter dabayein)
                   </span>
                 </label>
                 <input
@@ -923,76 +1368,240 @@ const AddProduct = () => {
                   name="colorsText"
                   value={formData.colorsText}
                   onChange={handleChange}
+                  onBlur={() =>
+                    syncColorCardsFromFields(
+                      formData.color,
+                      formData.colorsText,
+                      { pruneRemoved: false }
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      syncColorCardsFromFields(
+                        formData.color,
+                        formData.colorsText,
+                        { pruneRemoved: false }
+                      );
+                    }
+                  }}
                   placeholder="e.g. Orange, Silver, Blue"
                   className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
                 />
               </div>
             </div>
 
-            {/* Per-Colour Image Mapping (Amazon Style Switch) */}
-            {liveColorList.length > 0 && (
-              <div className="rounded-xl border border-orange-200/80 bg-orange-50/40 p-4 space-y-3">
+            {/* Per-Colour Photo + RAM/ROM + Price/MRP + Stock */}
+            {(formData.colorOptions || []).length > 0 && (
+              <div className="rounded-xl border border-orange-200/80 bg-orange-50/40 p-4 space-y-4">
                 <div>
                   <p className="text-xs font-black text-gray-900">
-                    Colour-Wise Photo Mapping (Amazon Style Switch)
+                    Colour-Wise Photo &amp; RAM/ROM Inventory
                   </p>
                   <p className="text-[11px] text-gray-500">
-                    Har colour ke liye us colour ki image URL dalein ya upload karein — customer colour click karte hi photo switch hogi
+                    Har colour ki photo aur uske andar RAM/ROM ki price, MRP aur stock set karein
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {liveColorList.map((cName) => {
-                    const mappedImg = formData.colorImages?.[cName] || "";
+                <div className="space-y-3">
+                  {(formData.colorOptions || []).map((col) => {
+                    const mappedImg =
+                      col.image || formData.colorImages?.[col.name] || "";
+                    const ramRomRows = col.ramRomOptions || [];
+
                     return (
                       <div
-                        key={cName}
-                        className="bg-white rounded-xl border border-gray-200 p-3 space-y-2"
+                        key={col.name}
+                        className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-3"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-black text-gray-800 truncate">
-                            {cName}
-                          </span>
-                          <label className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:text-orange-700 bg-orange-50 px-2 py-0.5 rounded cursor-pointer shrink-0">
-                            <Upload className="w-3 h-3" />
-                            Upload
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                          <div className="sm:col-span-3 flex items-center gap-2.5">
+                            <div className="w-12 h-12 rounded-lg bg-gray-50 border border-gray-200 flex items-center justify-center overflow-hidden p-1 shrink-0">
+                              {mappedImg ? (
+                                <img
+                                  src={mappedImg}
+                                  alt={col.name}
+                                  className="h-full w-full object-contain"
+                                />
+                              ) : (
+                                <ImageIcon className="w-4 h-4 text-gray-400" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-gray-900 truncate">
+                                {col.name}
+                              </p>
+                              <p className="text-[11px] font-bold text-orange-600 tabular-nums">
+                                Color Stock: {col.stock}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-6 flex items-center gap-2">
                             <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => {
-                                handleColorFileUpload(
-                                  cName,
-                                  e.target.files?.[0]
-                                );
-                                e.target.value = "";
-                              }}
-                              className="hidden"
+                              type="text"
+                              value={mappedImg}
+                              onChange={(e) =>
+                                handleColorImageChange(col.name, e.target.value)
+                              }
+                              placeholder={`${col.name} image URL`}
+                              className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500"
                             />
-                          </label>
+                            <label className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:text-orange-700 bg-orange-50 px-2.5 h-9 rounded-lg cursor-pointer shrink-0">
+                              <Upload className="w-3 h-3" />
+                              Upload
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => {
+                                  handleColorFileUpload(
+                                    col.name,
+                                    e.target.files?.[0]
+                                  );
+                                  e.target.value = "";
+                                }}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <input
+                              type="text"
+                              value={col.hex || ""}
+                              onChange={(e) =>
+                                handleColorOptionFieldChange(
+                                  col.name,
+                                  "hex",
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Hex (e.g. #FF6A00)"
+                              className="w-full h-9 border border-gray-300 rounded-lg px-3 text-xs text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500"
+                            />
+                          </div>
                         </div>
 
-                        <input
-                          type="text"
-                          value={mappedImg}
-                          onChange={(e) =>
-                            handleColorImageChange(cName, e.target.value)
-                          }
-                          placeholder={`${cName} image URL`}
-                          className="w-full h-8 border border-gray-300 rounded-lg px-2.5 text-xs text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500"
-                        />
-
-                        <div className="h-20 w-full rounded-lg bg-gray-50 border border-dashed border-gray-200 flex items-center justify-center overflow-hidden p-1">
-                          {mappedImg ? (
-                            <img
-                              src={mappedImg}
-                              alt={cName}
-                              className="h-full w-full object-contain"
-                            />
-                          ) : (
-                            <span className="text-[10px] text-gray-400">
-                              Default gallery image
+                        <div className="rounded-lg bg-gray-50 border border-gray-200/80 p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-700">
+                              {col.name} — RAM / ROM Variants
                             </span>
-                          )}
+                            <button
+                              type="button"
+                              onClick={() => handleAddRamRomRow(col.name)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:text-orange-700 bg-white border border-orange-200 px-2.5 py-1 rounded-lg cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Add RAM/ROM
+                            </button>
+                          </div>
+
+                          <div className="space-y-2">
+                            {ramRomRows.map((row, rIdx) => (
+                              <div
+                                key={rIdx}
+                                className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-gray-200"
+                              >
+                                <div className="sm:col-span-2">
+                                  <input
+                                    type="text"
+                                    value={row.ram}
+                                    onChange={(e) =>
+                                      handleRamRomFieldChange(
+                                        col.name,
+                                        rIdx,
+                                        "ram",
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="RAM (8GB)"
+                                    className="w-full h-8 border border-gray-300 rounded-md px-2.5 text-xs text-gray-900 outline-none focus:border-orange-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <input
+                                    type="text"
+                                    value={row.rom}
+                                    onChange={(e) =>
+                                      handleRamRomFieldChange(
+                                        col.name,
+                                        rIdx,
+                                        "rom",
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="ROM (256GB)"
+                                    className="w-full h-8 border border-gray-300 rounded-md px-2.5 text-xs text-gray-900 outline-none focus:border-orange-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={row.price}
+                                    onChange={(e) =>
+                                      handleRamRomFieldChange(
+                                        col.name,
+                                        rIdx,
+                                        "price",
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="Price (₹)"
+                                    className="w-full h-8 border border-gray-300 rounded-md px-2.5 text-xs font-semibold tabular-nums text-gray-900 outline-none focus:border-orange-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={row.mrp}
+                                    onChange={(e) =>
+                                      handleRamRomFieldChange(
+                                        col.name,
+                                        rIdx,
+                                        "mrp",
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="MRP (₹)"
+                                    className="w-full h-8 border border-gray-300 rounded-md px-2.5 text-xs font-semibold tabular-nums text-gray-900 outline-none focus:border-orange-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="1"
+                                    value={row.stock}
+                                    onChange={(e) =>
+                                      handleRamRomFieldChange(
+                                        col.name,
+                                        rIdx,
+                                        "stock",
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder="Stock"
+                                    className="w-full h-8 border border-gray-300 rounded-md px-2.5 text-xs font-semibold tabular-nums text-gray-900 outline-none focus:border-orange-500"
+                                  />
+                                </div>
+                                <div className="sm:col-span-1 flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleRemoveRamRomRow(col.name, rIdx)
+                                    }
+                                    className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                                    title="Remove RAM/ROM row"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     );
@@ -1001,12 +1610,75 @@ const AddProduct = () => {
               </div>
             )}
 
+            {/* Processor, Battery mAh, Camera & Pixel */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Processor
+                </label>
+                <input
+                  type="text"
+                  name="processor"
+                  value={formData.processor}
+                  onChange={handleChange}
+                  placeholder="e.g. Snapdragon 8 Elite / A18 Pro"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Battery (mAh)
+                </label>
+                <input
+                  type="number"
+                  name="batteryMah"
+                  min="0"
+                  step="1"
+                  value={formData.batteryMah}
+                  onChange={handleChange}
+                  placeholder="e.g. 5000"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm font-semibold tabular-nums text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Camera Details
+                </label>
+                <input
+                  type="text"
+                  name="camera"
+                  value={formData.camera}
+                  onChange={handleChange}
+                  placeholder="e.g. 200MP Main + 50MP Ultra-Wide | 12MP Front"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Display Resolution / Pixel
+                </label>
+                <input
+                  type="text"
+                  name="displayPixel"
+                  value={formData.displayPixel}
+                  onChange={handleChange}
+                  placeholder="e.g. 1206 x 2622 px (1.5K AMOLED)"
+                  className="w-full h-10 border border-gray-300 rounded-xl px-3.5 text-sm text-gray-900 placeholder:text-gray-400 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition"
+                />
+              </div>
+            </div>
+
             {/* Dynamic Variants Builder (RAM/ROM, Size, Strap, Style/Edition) */}
             <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-black text-gray-800">
-                    Variants (RAM &amp; Storage / Size / Strap / Edition)
+                    General Variants (RAM &amp; Storage / Size / Strap / Edition)
                   </p>
                   <p className="text-[11px] text-gray-500">
                     Price Adjustment (e.g. 0, -5000, 10000) aur variant stock set karein
@@ -1082,7 +1754,7 @@ const AddProduct = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-gray-700 mb-1.5">
-                  RAM / Storage
+                  RAM / Storage Summary
                 </label>
                 <input
                   type="text"
