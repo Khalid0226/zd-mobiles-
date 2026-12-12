@@ -156,18 +156,28 @@ const AppContent = () => {
     }
   });
 
-  const [orders, setOrders] = useState(() => {
-    try {
-      const saved = localStorage.getItem("zd_orders");
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Orders hamesha backend API (/orders/my) aur React state se sync honge (localStorage mein nahi)
+  const [orders, setOrders] = useState([]);
 
   // User session cookie se load hoga (localStorage use nahi hoga)
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+
+  const syncMyOrders = useCallback(async () => {
+    try {
+      const { data } = await api.get("/orders/my");
+      const list = Array.isArray(data?.orders)
+        ? data.orders
+        : Array.isArray(data?.data)
+        ? data.data
+        : null;
+      if (Array.isArray(list)) {
+        setOrders(list);
+      }
+    } catch {
+      // Keep existing state orders if endpoint fails
+    }
+  }, []);
 
   const restoreSessionUser = useCallback(async (isInitial = false) => {
     if (isInitial) {
@@ -192,20 +202,21 @@ const AppContent = () => {
   }, [restoreSessionUser]);
 
   useEffect(() => {
+    const role = String(user?.role || "").toLowerCase();
+    if (user?._id && role !== "admin") {
+      syncMyOrders();
+    } else if (!user?._id) {
+      setOrders([]);
+    }
+  }, [user?._id, user?.role, syncMyOrders]);
+
+  useEffect(() => {
     try {
       localStorage.setItem("zd_cart", JSON.stringify(cart));
     } catch {
       // ignore storage quota errors
     }
   }, [cart]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("zd_orders", JSON.stringify(orders));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [orders]);
 
   const handleAddToCart = (product, qty = 1) => {
     const addQty = Math.max(1, Number(qty) || 1);
@@ -279,7 +290,10 @@ const AppContent = () => {
   };
 
   const handlePlaceOrder = (newOrder) => {
-    setOrders((prev) => [newOrder, ...prev]);
+    if (newOrder) {
+      setOrders((prev) => [newOrder, ...prev]);
+    }
+    syncMyOrders();
   };
 
   const handleReorder = (items = []) => {
@@ -300,6 +314,14 @@ const AppContent = () => {
       // ignore logout network errors and clear client state
     } finally {
       setUser(null);
+      setOrders([]);
+      setCart([]);
+      try {
+        localStorage.removeItem("zd_orders");
+        localStorage.removeItem("zd_cart");
+      } catch {
+        // ignore
+      }
       setCheckingAuth(false);
     }
   };
@@ -382,7 +404,12 @@ const AppContent = () => {
             path="/orders"
             element={
               <CustomerRoute user={user} checkingAuth={checkingAuth}>
-                <Orders orders={orders} onReorder={handleReorder} />
+                <Orders
+                  orders={orders}
+                  user={user}
+                  onReorder={handleReorder}
+                  onRefreshOrders={syncMyOrders}
+                />
               </CustomerRoute>
             }
           />
