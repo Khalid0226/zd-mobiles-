@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   LogOut,
@@ -20,6 +20,8 @@ import api from "../api/axios";
 
 const DEFAULT_PINCODE = "380021";
 const DEFAULT_ADDRESS = "Gomtipur, Ahmedabad, Gujarat";
+
+const normalizePhoneDigits = (val = "") => String(val || "").replace(/\D/g, "");
 
 const Account = ({
   user,
@@ -48,6 +50,9 @@ const Account = ({
       return;
     }
 
+    setIsEditing(false);
+    setSavedNotice("");
+    setErrorMsg("");
     setProfileForm({
       name: user.name || "",
       phone: user.phone || "",
@@ -56,6 +61,32 @@ const Account = ({
       pincode: user.pincode || DEFAULT_PINCODE,
     });
   }, [user, navigate]);
+
+  const userOrders = useMemo(() => {
+    if (!user || !Array.isArray(orders)) return [];
+
+    const uid = String(user._id || user.id || "").trim();
+    const uPhone = normalizePhoneDigits(user.phone).slice(-10);
+
+    return orders.filter((ord) => {
+      if (!ord || typeof ord !== "object") return false;
+
+      const ordUid = String(
+        ord.userId || ord.user?._id || ord.user || ""
+      ).trim();
+      const ordPhone = normalizePhoneDigits(
+        ord.customerPhone || ord.phone || ""
+      ).slice(-10);
+
+      if (ordUid && uid) {
+        return ordUid === uid;
+      }
+      if (ordPhone && uPhone) {
+        return ordPhone === uPhone;
+      }
+      return true;
+    });
+  }, [orders, user]);
 
   if (!user) return null;
 
@@ -134,7 +165,9 @@ const Account = ({
 
       if (onAuthSuccess) onAuthSuccess(mergedUser);
       setIsEditing(false);
-      setSavedNotice("Profile details (Name, Phone, Email, Address, Pincode) save ho gayi hain.");
+      setSavedNotice(
+        "Profile details (Name, Phone, Email, Address, Pincode) save ho gayi hain."
+      );
       setTimeout(() => setSavedNotice(""), 3000);
     } catch (err) {
       setErrorMsg(
@@ -151,7 +184,7 @@ const Account = ({
     navigate("/login", { replace: true });
   };
 
-  const recentOrders = Array.isArray(orders) ? orders.slice(0, 2) : [];
+  const recentOrders = userOrders.slice(0, 2);
   const activePincode = user.pincode || DEFAULT_PINCODE;
   const activeAddress = user.address || DEFAULT_ADDRESS;
 
@@ -226,7 +259,8 @@ const Account = ({
                     Your Orders
                   </p>
                   <p className="text-sm font-black text-gray-900">
-                    {orders.length} {orders.length === 1 ? "Order" : "Orders"}
+                    {userOrders.length}{" "}
+                    {userOrders.length === 1 ? "Order" : "Orders"}
                   </p>
                 </div>
               </div>

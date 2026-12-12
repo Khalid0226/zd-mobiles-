@@ -31,14 +31,26 @@ const ALLOWED_ORDER_STATUSES = [
   "Cancelled",
 ];
 
+const NON_CANCELLABLE_FOR_CUSTOMER = new Set([
+  "shipped",
+  "out for delivery",
+  "out_for_delivery",
+  "delivered",
+  "picked up",
+  "picked_up",
+  "cancelled",
+  "canceled",
+]);
+
 const formatOrderResponse = (ord) => {
   const obj = ord.toObject ? ord.toObject() : ord;
-  const trackingNumber = String(
-    obj.trackingNumber || obj.trackingNo || ""
-  ).trim();
-  const courierPartner = String(
-    obj.courierPartner || obj.courierName || obj.courier || ""
-  ).trim();
+  const isPickup = obj.fulfillmentMode === "pickup";
+  const trackingNumber = isPickup
+    ? ""
+    : String(obj.trackingNumber || obj.trackingNo || "").trim();
+  const courierPartner = isPickup
+    ? ""
+    : String(obj.courierPartner || obj.courierName || obj.courier || "").trim();
 
   const formattedItems = Array.isArray(obj.items)
     ? obj.items.map((it) => {
@@ -531,10 +543,16 @@ export const createOrder = async (req, res) => {
       deliveryFee,
       totalAmount,
       status: "Confirmed",
-      trackingNumber: String(body.trackingNumber || body.trackingNo || "").trim(),
-      courierPartner: String(
-        body.courierPartner || body.courierName || body.courier || ""
-      ).trim(),
+      trackingNumber:
+        fulfillmentMode === "pickup"
+          ? ""
+          : String(body.trackingNumber || body.trackingNo || "").trim(),
+      courierPartner:
+        fulfillmentMode === "pickup"
+          ? ""
+          : String(
+              body.courierPartner || body.courierName || body.courier || ""
+            ).trim(),
     });
 
     return res.status(201).json({
@@ -656,8 +674,9 @@ export const updateOrderStatus = async (req, res) => {
     }
 
     const prevStatus = String(order.status || "");
-    const wasAlreadyCancelled = prevStatus.toLowerCase() === "cancelled";
-    const wasAlreadyDelivered = prevStatus.toLowerCase() === "delivered";
+    const prevStatusLower = prevStatus.toLowerCase().trim();
+    const wasAlreadyCancelled = prevStatusLower === "cancelled";
+    const wasAlreadyDelivered = prevStatusLower === "delivered";
 
     if (wasAlreadyCancelled && String(status).toLowerCase() !== "cancelled") {
       return res.status(400).json({
@@ -680,12 +699,29 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
-    const cleanTracking = String(trackingNumber ?? trackingNo ?? "").trim();
-    const cleanCourier = String(
-      courierPartner ?? courierName ?? courier ?? ""
-    ).trim();
+    if (!isAdmin && status === "Cancelled") {
+      if (NON_CANCELLABLE_FOR_CUSTOMER.has(prevStatusLower)) {
+        return res.status(400).json({
+          ok: false,
+          message: `Order "${order.status}" ho chuka hai, ab cancel nahi kiya ja sakta.`,
+        });
+      }
+    }
 
-    if (isAdmin && status === "Out for Delivery" && !cleanTracking) {
+    const isPickupOrder = order.fulfillmentMode === "pickup";
+    const cleanTracking = isPickupOrder
+      ? ""
+      : String(trackingNumber ?? trackingNo ?? "").trim();
+    const cleanCourier = isPickupOrder
+      ? ""
+      : String(courierPartner ?? courierName ?? courier ?? "").trim();
+
+    if (
+      isAdmin &&
+      !isPickupOrder &&
+      status === "Out for Delivery" &&
+      !cleanTracking
+    ) {
       return res.status(400).json({
         ok: false,
         message: "Out for Delivery ke liye tracking number zaroori hai",
@@ -708,7 +744,10 @@ export const updateOrderStatus = async (req, res) => {
 
     order.status = status;
 
-    if (status === "Out for Delivery") {
+    if (isPickupOrder) {
+      order.trackingNumber = "";
+      order.courierPartner = "";
+    } else if (status === "Out for Delivery") {
       order.trackingNumber = cleanTracking;
       if (cleanCourier) {
         order.courierPartner = cleanCourier;

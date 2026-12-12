@@ -9,6 +9,7 @@ import {
   Truck,
   CheckCircle2,
   ArrowRight,
+  ArrowLeft,
   Tag,
   Bookmark,
   Clock,
@@ -73,6 +74,12 @@ const PAYMENT_OPTIONS = [
     icon: Building2,
     needsUpiInput: false,
   },
+];
+
+const CHECKOUT_STEPS = [
+  { step: 1, label: "Summary" },
+  { step: 2, label: "Delivery" },
+  { step: 3, label: "Payment" },
 ];
 
 const FREE_DELIVERY_THRESHOLD = 999;
@@ -148,14 +155,56 @@ const getItemMrp = (item) => {
   return mrp > price ? mrp : price;
 };
 
-const getItemVariantLabel = (item) => {
-  const parts = [
-    item?.variant || item?.storage || item?.ram || item?.selectedVariant,
-    item?.color || item?.colour || item?.selectedColor,
+const isPcOrLaptopItem = (item) => {
+  const metaText = [
+    item?.category,
+    item?.subCategory,
+    item?.type,
+    item?.title,
+    item?.name,
+    item?.processor,
+    item?.ssd,
+    item?.gpu,
   ]
+    .filter((v) => typeof v === "string")
+    .join(" ")
+    .toLowerCase();
+
+  return /\b(laptop|pc|desktop|macbook|thinkpad|ideapad|pavilion|rog|nitro|predator|vivobook|zenbook|inspiron|latitude|ssd|rtx|gtx|ryzen|core i[3579])\b/.test(
+    metaText
+  );
+};
+
+const getItemVariantLabel = (item) => {
+  const storageOrRam = [item?.ram, item?.ssd || item?.storage || item?.rom]
     .map((v) => (typeof v === "string" ? v.trim() : ""))
-    .filter(Boolean);
-  return parts.join(" • ");
+    .filter(Boolean)
+    .join(" / ");
+
+  const rawList = [
+    item?.variant || item?.selectedVariant,
+    item?.processor,
+    storageOrRam,
+    item?.gpu,
+    item?.screen || item?.display,
+    item?.color || item?.colour || item?.selectedColor,
+  ];
+
+  const uniqueParts = [];
+  const seen = new Set();
+
+  for (const val of rawList) {
+    if (typeof val !== "string") continue;
+    const clean = val.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueParts.push(clean);
+    }
+  }
+
+  return uniqueParts.join(" • ");
 };
 
 const getCartLineKey = (item, idx = 0) => {
@@ -184,7 +233,7 @@ const resolveItemMaxStock = (item, catalogList = []) => {
   let stockLimit = Math.max(0, toNonNegInt(source.stock, 0));
 
   const variantLabel = String(
-    item?.variant || item?.selectedVariant || item?.storage || ""
+    item?.variant || item?.selectedVariant || item?.storage || item?.ram || ""
   )
     .trim()
     .toLowerCase();
@@ -377,6 +426,7 @@ const Cart = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const [activeStep, setActiveStep] = useState(1);
   const [fulfillmentMode, setFulfillmentMode] = useState("pickup");
   const [pickupBranch, setPickupBranch] = useState(PICKUP_BRANCHES[0].id);
   const [pickupSlot, setPickupSlot] = useState("Within 1 Hour (Express)");
@@ -485,6 +535,7 @@ const Cart = ({
         const unitPrice = getItemPrice(item);
         const unitMrp = getItemMrp(item);
         const variantLabel = getItemVariantLabel(item);
+        const isPcLaptop = isPcOrLaptopItem(item);
         const lineKey = getCartLineKey(item, idx);
         const itemId = item?._id || item?.productId || lineKey;
         const actionId = item?.lineKey || item?._id || item?.productId || lineKey;
@@ -494,6 +545,7 @@ const Cart = ({
           _itemId: itemId,
           _actionId: actionId,
           _variantLabel: variantLabel,
+          _isPcLaptop: isPcLaptop,
           _maxStock: maxStock,
           _isOutOfStock: isOutOfStock,
           _qty: qty,
@@ -548,6 +600,47 @@ const Cart = ({
   const goToLogin = () => {
     setShowLoginModal(false);
     navigate("/login", { state: { from: location.pathname || "/cart" } });
+  };
+
+  const validateDeliveryStep = () => {
+    if (!customerName.trim() || !customerPhone.trim()) {
+      setErrorMsg("Naam aur mobile number zaroori hai.");
+      return false;
+    }
+    if (fulfillmentMode === "delivery") {
+      if (!deliveryEstimate.isComplete) {
+        setErrorMsg("Valid 6-digit delivery pincode daalo.");
+        return false;
+      }
+      if (!address.trim()) {
+        setErrorMsg("Delivery ke liye address daalo.");
+        return false;
+      }
+    }
+    setErrorMsg("");
+    return true;
+  };
+
+  const goToStep = (targetStep) => {
+    if (targetStep <= activeStep) {
+      setErrorMsg("");
+      setActiveStep(targetStep);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (activeStep === 2 && targetStep === 3 && !validateDeliveryStep()) {
+      return;
+    }
+    setErrorMsg("");
+    setActiveStep(targetStep);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleNextFromDeliveryStep = () => {
+    if (validateDeliveryStep()) {
+      setActiveStep(3);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   };
 
   const applyCoupon = (codeOverride) => {
@@ -607,6 +700,15 @@ const Cart = ({
     e.preventDefault();
     setErrorMsg("");
 
+    if (activeStep !== 3) {
+      if (activeStep === 1) {
+        goToStep(2);
+      } else if (activeStep === 2) {
+        handleNextFromDeliveryStep();
+      }
+      return;
+    }
+
     const overStockLine = cartLines.find(
       (line) => line._maxStock !== null && line._qty > line._maxStock
     );
@@ -614,6 +716,7 @@ const Cart = ({
       setErrorMsg(
         `"${overStockLine.title}" ke liye sirf ${overStockLine._maxStock} piece available hai. Kripya quantity kam karein.`
       );
+      setActiveStep(1);
       return;
     }
 
@@ -633,19 +736,9 @@ const Cart = ({
       return;
     }
 
-    if (!customerName.trim() || !customerPhone.trim()) {
-      setErrorMsg("Naam aur mobile number zaroori hai.");
+    if (!validateDeliveryStep()) {
+      setActiveStep(2);
       return;
-    }
-    if (fulfillmentMode === "delivery") {
-      if (!deliveryEstimate.isComplete) {
-        setErrorMsg("Valid 6-digit delivery pincode daalo.");
-        return;
-      }
-      if (!address.trim()) {
-        setErrorMsg("Delivery ke liye address daalo.");
-        return;
-      }
     }
 
     const baseOrderPayload = {
@@ -805,12 +898,13 @@ const Cart = ({
   }
 
   return (
-    <div className="bg-gray-100 min-h-screen py-6 sm:py-8">
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 space-y-6">
-        <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 space-y-3 shadow-xs">
+    <div className="bg-gray-100 min-h-screen py-5 sm:py-7">
+      <div className="max-w-[1280px] mx-auto px-3 sm:px-6 lg:px-8 space-y-4">
+        {/* TOP HEADER & 3-STEP SWITCHER */}
+        <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <h1 className="text-xl sm:text-2xl font-black text-gray-900">
+              <h1 className="text-lg sm:text-2xl font-black text-gray-900">
                 Shopping <span className="text-orange-600">Cart</span>
               </h1>
               {totalSavings > 0 && (
@@ -822,6 +916,9 @@ const Cart = ({
             </div>
 
             <div className="flex items-center gap-3 text-xs">
+              <span className="font-extrabold uppercase tracking-wider text-orange-600">
+                Step {activeStep} of 3 • {CHECKOUT_STEPS[activeStep - 1]?.label}
+              </span>
               <span className="text-gray-500">{totalItems} items</span>
               <button
                 type="button"
@@ -833,8 +930,31 @@ const Cart = ({
             </div>
           </div>
 
+          <div className="grid grid-cols-3 gap-2">
+            {CHECKOUT_STEPS.map((item) => {
+              const isCurrent = activeStep === item.step;
+              const isDone = activeStep > item.step;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  onClick={() => goToStep(item.step)}
+                  className={`py-2 px-3 rounded-lg text-xs font-extrabold border text-center transition cursor-pointer ${
+                    isCurrent
+                      ? "bg-orange-500 text-white border-orange-500 shadow-2xs"
+                      : isDone
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      : "bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100"
+                  }`}
+                >
+                  {item.step}. {item.label}
+                </button>
+              );
+            })}
+          </div>
+
           {!loggedIn && (
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-3.5 py-2 text-xs">
               <span>
                 Order place karne ke liye <strong>Login</strong> zaroori hai.
               </span>
@@ -875,219 +995,223 @@ const Cart = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-7 xl:col-span-8 space-y-4">
-            {cartLines.map((line) => {
-              const isIncDisabled =
-                line._maxStock !== null && line._qty >= line._maxStock;
+        {/* STEP 1: CART ITEMS + ORDER SUMMARY (NO LONG SCROLL) */}
+        {activeStep === 1 && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7 space-y-3">
+              {cartLines.map((line) => {
+                const isIncDisabled =
+                  line._maxStock !== null && line._qty >= line._maxStock;
 
-              return (
-                <div
-                  key={line._lineKey}
-                  className="bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row gap-4 sm:items-center shadow-xs"
-                >
-                  <Link
-                    to={`/product/${line._itemId}`}
-                    className="w-20 h-20 rounded-lg bg-gray-50 border border-gray-100 p-2 shrink-0 flex items-center justify-center self-center sm:self-auto"
+                return (
+                  <div
+                    key={line._lineKey}
+                    className="bg-white rounded-xl border border-gray-200 p-4 flex flex-col sm:flex-row gap-4 sm:items-center shadow-xs"
                   >
-                    <img
-                      src={line.image}
-                      alt={line.title}
-                      className="w-full h-full object-contain"
-                    />
-                  </Link>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-bold text-orange-600 uppercase">
-                        {line.brand || "ZD Mobile"}
-                      </span>
-                      {line._variantLabel && (
-                        <span className="text-[11px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-2 py-0.5 rounded-md">
-                          {line._variantLabel}
-                        </span>
-                      )}
-                      {line._maxStock !== null && (
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                            line._maxStock <= 0
-                              ? "text-red-700 bg-red-50 border border-red-200"
-                              : line._maxStock <= 3
-                              ? "text-amber-700 bg-amber-50 border border-amber-200"
-                              : "text-emerald-700 bg-emerald-50 border border-emerald-200"
-                          }`}
-                        >
-                          {line._maxStock <= 0
-                            ? "Out of Stock"
-                            : `Max ${line._maxStock} available`}
-                        </span>
-                      )}
-                    </div>
-
                     <Link
                       to={`/product/${line._itemId}`}
-                      className="block text-sm sm:text-base font-extrabold text-gray-900 hover:text-orange-600 truncate mt-0.5"
+                      className="w-20 h-20 rounded-lg bg-gray-50 border border-gray-100 p-2 shrink-0 flex items-center justify-center self-center sm:self-auto"
                     >
-                      {line.title}
+                      <img
+                        src={line.image}
+                        alt={line.title}
+                        className="w-full h-full object-contain"
+                      />
                     </Link>
 
-                    <div className="flex flex-wrap items-baseline gap-2 mt-1">
-                      <span className="text-base font-black text-gray-900 tabular-nums">
-                        ₹{line._unitPrice.toLocaleString("en-IN")}
-                      </span>
-                      {line._unitMrp > line._unitPrice && (
-                        <span className="text-xs text-gray-400 line-through tabular-nums">
-                          ₹{line._unitMrp.toLocaleString("en-IN")}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-bold text-orange-600 uppercase">
+                          {line.brand || "ZD Mobile"}
                         </span>
-                      )}
-                      <span className="text-[11px] text-gray-500">
-                        per unit
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-2.5 border-t border-gray-100">
-                      <div className="inline-flex items-center border border-gray-300 rounded-lg">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateQty &&
-                            onUpdateQty(line._actionId, line._qty - 1)
-                          }
-                          className="p-1.5 hover:bg-gray-100 cursor-pointer"
-                          aria-label="Decrease cart quantity"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="px-3 text-xs font-bold tabular-nums">
-                          {line._qty}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={isIncDisabled}
-                          onClick={() => handleIncreaseQty(line)}
-                          className="p-1.5 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                          aria-label="Increase cart quantity"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                        {line._isPcLaptop && (
+                          <span className="text-[10px] font-extrabold text-slate-800 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md uppercase">
+                            PC / Laptop
+                          </span>
+                        )}
+                        {line._variantLabel && (
+                          <span className="text-[11px] font-bold text-gray-700 bg-gray-100 border border-gray-200 px-2 py-0.5 rounded-md">
+                            {line._variantLabel}
+                          </span>
+                        )}
+                        {line._maxStock !== null && (
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                              line._maxStock <= 0
+                                ? "text-red-700 bg-red-50 border border-red-200"
+                                : line._maxStock <= 3
+                                ? "text-amber-700 bg-amber-50 border border-amber-200"
+                                : "text-emerald-700 bg-emerald-50 border border-emerald-200"
+                            }`}
+                          >
+                            {line._maxStock <= 0
+                              ? "Out of Stock"
+                              : `Max ${line._maxStock} available`}
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-4 text-xs font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => handleSaveLater(line)}
-                          className="inline-flex items-center gap-1 text-gray-600 hover:text-orange-600 cursor-pointer"
-                        >
-                          <Bookmark className="w-3.5 h-3.5" /> Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onRemoveItem && onRemoveItem(line._actionId)
-                          }
-                          className="inline-flex items-center gap-1 text-red-600 hover:underline cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Remove
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="sm:text-right shrink-0">
-                    <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
-                      Item Total
-                    </span>
-                    <span className="font-black text-gray-900 text-sm sm:text-base tabular-nums">
-                      ₹{line._lineTotal.toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-
-            {quickAddons.length > 0 && (
-              <div className="bg-white rounded-xl border border-gray-200 p-4 sm:p-5 space-y-3 shadow-xs">
-                <h2 className="text-sm sm:text-base font-extrabold text-gray-900">
-                  Frequently Bought Together
-                </h2>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {quickAddons.map((addon) => {
-                    const addonPrice = getItemPrice(addon);
-                    return (
-                      <div
-                        key={addon._id}
-                        className="border border-gray-200 rounded-lg p-2.5 flex flex-col justify-between"
+                      <Link
+                        to={`/product/${line._itemId}`}
+                        className="block text-sm sm:text-base font-extrabold text-gray-900 hover:text-orange-600 truncate mt-0.5"
                       >
-                        <div>
-                          <img
-                            src={addon.image}
-                            alt={addon.title}
-                            className="w-full h-24 object-contain bg-gray-50 rounded p-1.5 mb-2"
-                          />
-                          <p className="text-xs font-bold text-gray-900 line-clamp-2">
-                            {addon.title}
-                          </p>
-                          <p className="text-xs font-black text-gray-900 mt-1 tabular-nums">
-                            ₹{addonPrice.toLocaleString("en-IN")}
-                          </p>
+                        {line.title}
+                      </Link>
+
+                      <div className="flex flex-wrap items-baseline gap-2 mt-1">
+                        <span className="text-base font-black text-gray-900 tabular-nums">
+                          ₹{line._unitPrice.toLocaleString("en-IN")}
+                        </span>
+                        {line._unitMrp > line._unitPrice && (
+                          <span className="text-xs text-gray-400 line-through tabular-nums">
+                            ₹{line._unitMrp.toLocaleString("en-IN")}
+                          </span>
+                        )}
+                        <span className="text-[11px] text-gray-500">
+                          per unit
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 mt-3 pt-2.5 border-t border-gray-100">
+                        <div className="inline-flex items-center border border-gray-300 rounded-lg">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateQty &&
+                              onUpdateQty(line._actionId, line._qty - 1)
+                            }
+                            className="p-1.5 hover:bg-gray-100 cursor-pointer"
+                            aria-label="Decrease cart quantity"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="px-3 text-xs font-bold tabular-nums">
+                            {line._qty}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isIncDisabled}
+                            onClick={() => handleIncreaseQty(line)}
+                            className="p-1.5 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                            aria-label="Increase cart quantity"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleQuickAdd(addon)}
-                          className={`mt-2 w-full text-[11px] font-bold py-1.5 rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
-                            addedId === addon._id
-                              ? "bg-emerald-600 text-white"
-                              : "bg-orange-500 hover:bg-orange-600 text-white"
-                          }`}
-                        >
-                          <ShoppingCart className="w-3 h-3" />
-                          {addedId === addon._id ? "Added" : "Add"}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
 
-            {savedItems.length > 0 && (
-              <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-2.5 shadow-xs">
-                <h2 className="text-sm font-extrabold text-gray-900">
-                  Saved for Later ({savedItems.length})
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {savedItems.map((s, idx) => {
-                    const variantText = getItemVariantLabel(s);
-                    return (
-                      <div
-                        key={getCartLineKey(s, idx)}
-                        className="flex items-center justify-between border border-gray-200 rounded-lg p-2.5 text-xs"
-                      >
-                        <span className="font-bold text-gray-800 truncate pr-2">
-                          {s.title}
-                          {variantText ? ` (${variantText})` : ""} — ₹
-                          {getItemPrice(s).toLocaleString("en-IN")}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveToCart(s, idx)}
-                          className="text-orange-600 font-bold hover:underline shrink-0 cursor-pointer"
-                        >
-                          Move to Cart
-                        </button>
+                        <div className="flex items-center gap-4 text-xs font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveLater(line)}
+                            className="inline-flex items-center gap-1 text-gray-600 hover:text-orange-600 cursor-pointer"
+                          >
+                            <Bookmark className="w-3.5 h-3.5" /> Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRemoveItem && onRemoveItem(line._actionId)
+                            }
+                            className="inline-flex items-center gap-1 text-red-600 hover:underline cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Remove
+                          </button>
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+                    </div>
 
-          <form
-            onSubmit={handleCheckout}
-            className="lg:col-span-5 xl:col-span-4 bg-white rounded-xl border border-gray-200 p-5 space-y-5 sticky top-20 shadow-xs"
-          >
-            <div className="space-y-3">
+                    <div className="sm:text-right shrink-0">
+                      <span className="text-[10px] uppercase tracking-wider text-gray-400 block">
+                        Item Total
+                      </span>
+                      <span className="font-black text-gray-900 text-sm sm:text-base tabular-nums">
+                        ₹{line._lineTotal.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {quickAddons.length > 0 && (
+                <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-2.5 shadow-xs">
+                  <h2 className="text-sm font-extrabold text-gray-900">
+                    Frequently Bought Together
+                  </h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {quickAddons.map((addon) => {
+                      const addonPrice = getItemPrice(addon);
+                      return (
+                        <div
+                          key={addon._id}
+                          className="border border-gray-200 rounded-lg p-2 flex flex-col justify-between"
+                        >
+                          <div>
+                            <img
+                              src={addon.image}
+                              alt={addon.title}
+                              className="w-full h-16 object-contain bg-gray-50 rounded p-1 mb-1.5"
+                            />
+                            <p className="text-[11px] font-bold text-gray-900 line-clamp-1">
+                              {addon.title}
+                            </p>
+                            <p className="text-xs font-black text-gray-900 mt-0.5 tabular-nums">
+                              ₹{addonPrice.toLocaleString("en-IN")}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAdd(addon)}
+                            className={`mt-1.5 w-full text-[11px] font-bold py-1 rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
+                              addedId === addon._id
+                                ? "bg-emerald-600 text-white"
+                                : "bg-orange-500 hover:bg-orange-600 text-white"
+                            }`}
+                          >
+                            <ShoppingCart className="w-3 h-3" />
+                            {addedId === addon._id ? "Added" : "Add"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {savedItems.length > 0 && (
+                <div className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-2 shadow-xs">
+                  <h2 className="text-xs font-extrabold text-gray-900">
+                    Saved for Later ({savedItems.length})
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {savedItems.map((s, idx) => {
+                      const variantText = getItemVariantLabel(s);
+                      return (
+                        <div
+                          key={getCartLineKey(s, idx)}
+                          className="flex items-center justify-between border border-gray-200 rounded-lg p-2 text-xs"
+                        >
+                          <span className="font-bold text-gray-800 truncate pr-2">
+                            {s.title}
+                            {variantText ? ` (${variantText})` : ""} — ₹
+                            {getItemPrice(s).toLocaleString("en-IN")}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveToCart(s, idx)}
+                            className="text-orange-600 font-bold hover:underline shrink-0 cursor-pointer"
+                          >
+                            Move
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* RIGHT: STEP 1 ORDER SUMMARY CARD */}
+            <div className="lg:col-span-5 bg-white rounded-xl border border-gray-200 p-4 sm:p-5 space-y-4 shadow-xs">
               <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
                 <h2 className="text-base sm:text-lg font-black text-gray-900 flex items-center gap-1.5">
                   <Receipt className="w-4 h-4 text-orange-600" />
@@ -1100,7 +1224,7 @@ const Cart = ({
 
               <div className="bg-orange-50/40 border border-orange-200/70 rounded-xl p-3 space-y-2">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-gray-700">
-                  Product-Wise Price
+                  Item &amp; Spec Summary
                 </p>
                 <div className="space-y-2 divide-y divide-orange-200/50">
                   {cartLines.map((line) => (
@@ -1113,6 +1237,7 @@ const Cart = ({
                           {line.title}
                         </p>
                         <p className="text-[11px] text-gray-600 tabular-nums">
+                          {line._isPcLaptop ? "PC / Laptop • " : ""}
                           {line._variantLabel ? `${line._variantLabel} • ` : ""}₹
                           {line._unitPrice.toLocaleString("en-IN")} × {line._qty}
                         </p>
@@ -1171,7 +1296,7 @@ const Cart = ({
                 )}
               </div>
 
-              <div className="space-y-2 text-xs sm:text-sm">
+              <div className="space-y-1.5 text-xs sm:text-sm">
                 <div className="flex justify-between text-gray-600">
                   <span>Items Total (MRP)</span>
                   <span className="font-medium text-gray-700 tabular-nums">
@@ -1219,25 +1344,7 @@ const Cart = ({
                   </span>
                 </div>
 
-                {fulfillmentMode === "delivery" && (
-                  <div className="flex justify-between text-[11px] text-gray-600">
-                    <span>Estimated Delivery</span>
-                    <span className="font-bold text-gray-900">
-                      {deliveryEstimate.isComplete
-                        ? `${deliveryEstimate.place} • ${deliveryEstimate.daysLabel}`
-                        : deliveryEstimate.daysLabel}
-                    </span>
-                  </div>
-                )}
-
-                <div className="flex justify-between text-[11px] text-gray-500">
-                  <span>GST &amp; Store Bill</span>
-                  <span className="font-semibold text-gray-700">
-                    Inclusive (GST Invoice)
-                  </span>
-                </div>
-
-                <div className="border-t border-gray-200 pt-2.5 flex items-baseline justify-between">
+                <div className="border-t border-gray-200 pt-2 flex items-baseline justify-between">
                   <span className="text-sm sm:text-base font-black text-gray-900">
                     Order Total
                   </span>
@@ -1255,255 +1362,203 @@ const Cart = ({
                   </div>
                 )}
               </div>
+
+              {errorMsg && (
+                <p className="text-xs text-red-600 font-bold bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {errorMsg}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => goToStep(2)}
+                className="w-full bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl inline-flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+              >
+                <span>Continue to Delivery</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 2: DELIVERY / PICKUP & CUSTOMER INFO ALONE */}
+        {activeStep === 2 && (
+          <div className="max-w-xl mx-auto bg-white rounded-xl border border-gray-200 p-4 sm:p-6 space-y-4 shadow-xs">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
+              <h2 className="text-base sm:text-lg font-black text-gray-900">
+                Step 2: Delivery / Pickup &amp; Customer Info
+              </h2>
+              <span className="text-xs font-black text-orange-600 tabular-nums">
+                ₹{grandTotal.toLocaleString("en-IN")}
+              </span>
             </div>
 
-            <div className="space-y-3 pt-2 border-t border-gray-100">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-gray-700">
-                Delivery / Pickup &amp; Customer Info
-              </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setFulfillmentMode("pickup")}
+                className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                  fulfillmentMode === "pickup"
+                    ? "border-orange-500 bg-orange-50 text-orange-800 shadow-2xs"
+                    : "border-gray-200 text-gray-700 hover:bg-gray-50"
+                }`}
+              >
+                <Store className="w-3.5 h-3.5" /> Store Pickup
+              </button>
+              <button
+                type="button"
+                onClick={() => setFulfillmentMode("delivery")}
+                className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                  fulfillmentMode === "delivery"
+                    ? "border-orange-500 bg-orange-50 text-orange-800 shadow-2xs"
+                    : "border-gray-200 text-gray-700 hover:bg-gray-50"
+                }`}
+              >
+                <Truck className="w-3.5 h-3.5" /> Delivery
+              </button>
+            </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFulfillmentMode("pickup")}
-                  className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
-                    fulfillmentMode === "pickup"
-                      ? "border-orange-500 bg-orange-50 text-orange-800 shadow-2xs"
-                      : "border-gray-200 text-gray-700 hover:bg-gray-50"
-                  }`}
-                >
-                  <Store className="w-3.5 h-3.5" /> Store Pickup
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFulfillmentMode("delivery")}
-                  className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
-                    fulfillmentMode === "delivery"
-                      ? "border-orange-500 bg-orange-50 text-orange-800 shadow-2xs"
-                      : "border-gray-200 text-gray-700 hover:bg-gray-50"
-                  }`}
-                >
-                  <Truck className="w-3.5 h-3.5" /> Delivery
-                </button>
+            {fulfillmentMode === "pickup" && (
+              <div className="space-y-2.5 bg-orange-50/50 border border-orange-200/70 rounded-xl p-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="pickup-branch-dropdown"
+                    className="flex items-center gap-1.5 text-[11px] font-extrabold text-gray-800"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                    <span>Select Pickup Branch</span>
+                  </label>
+                  <select
+                    id="pickup-branch-dropdown"
+                    value={pickupBranch}
+                    onChange={(e) => setPickupBranch(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                  >
+                    {PICKUP_BRANCHES.map((branch) => (
+                      <option key={branch.id} value={branch.id}>
+                        {branch.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="pickup-slot-dropdown"
+                    className="flex items-center gap-1.5 text-[11px] font-bold text-gray-700"
+                  >
+                    <Clock className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                    <span>Pickup Time Slot</span>
+                  </label>
+                  <select
+                    id="pickup-slot-dropdown"
+                    value={pickupSlot}
+                    onChange={(e) => setPickupSlot(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                  >
+                    <option value="Within 1 Hour (Express)">
+                      Within 1 Hour (Express)
+                    </option>
+                    <option value="Evening (5 PM - 8 PM)">
+                      Evening (5 PM - 8 PM)
+                    </option>
+                    <option value="Before Closing">Before Closing</option>
+                  </select>
+                </div>
               </div>
+            )}
 
-              {fulfillmentMode === "pickup" && (
-                <div className="space-y-2 bg-orange-50/50 border border-orange-200/70 rounded-xl p-3">
+            <div className="space-y-2.5">
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="Customer Full Name *"
+                className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+              />
+              <input
+                type="tel"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="Mobile Number *"
+                className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+              />
+              <input
+                type="email"
+                value={customerEmail}
+                onChange={(e) => setCustomerEmail(e.target.value)}
+                placeholder="Email for Order Receipt (Optional)"
+                className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+              />
+
+              {fulfillmentMode === "delivery" && (
+                <div className="space-y-2 bg-orange-50/40 border border-orange-200/70 rounded-xl p-3">
                   <div className="space-y-1">
                     <label
-                      htmlFor="pickup-branch-dropdown"
+                      htmlFor="delivery-pincode-input"
                       className="flex items-center gap-1.5 text-[11px] font-extrabold text-gray-800"
                     >
                       <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-                      <span>Select Pickup Branch</span>
+                      <span>All-India Delivery Pincode *</span>
                     </label>
-                    <select
-                      id="pickup-branch-dropdown"
-                      value={pickupBranch}
-                      onChange={(e) => setPickupBranch(e.target.value)}
-                      className="w-full px-3 py-2 text-xs font-bold text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
-                    >
-                      {PICKUP_BRANCHES.map((branch) => (
-                        <option key={branch.id} value={branch.id}>
-                          {branch.label}
-                        </option>
-                      ))}
-                    </select>
+                    <input
+                      id="delivery-pincode-input"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={pincode}
+                      onChange={(e) =>
+                        setPincode(
+                          e.target.value.replace(/\D/g, "").slice(0, 6)
+                        )
+                      }
+                      placeholder="Enter 6-digit Pincode (e.g. 380021, 110001)"
+                      className="w-full px-3 py-2 text-xs sm:text-sm font-bold text-gray-900 bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500 tabular-nums"
+                    />
+                    <p className="text-[11px] text-gray-600">
+                      {deliveryEstimate.isComplete ? (
+                        <>
+                          Location:{" "}
+                          <strong className="text-gray-900">
+                            {deliveryEstimate.place}
+                          </strong>{" "}
+                          &bull; Est. Delivery:{" "}
+                          <strong className="text-emerald-700">
+                            {deliveryEstimate.daysLabel}
+                          </strong>{" "}
+                          &bull; Charge:{" "}
+                          <strong className="text-gray-900">
+                            {deliveryEstimate.fee === 0
+                              ? "FREE"
+                              : `₹${deliveryEstimate.fee}`}
+                          </strong>
+                        </>
+                      ) : (
+                        <span>
+                          6-digit pincode daalte hi jagah, delivery days aur
+                          charge dikhenge.
+                        </span>
+                      )}
+                    </p>
                   </div>
 
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="pickup-slot-dropdown"
-                      className="flex items-center gap-1.5 text-[11px] font-bold text-gray-700"
-                    >
-                      <Clock className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-                      <span>Pickup Time Slot</span>
-                    </label>
-                    <select
-                      id="pickup-slot-dropdown"
-                      value={pickupSlot}
-                      onChange={(e) => setPickupSlot(e.target.value)}
-                      className="w-full px-3 py-2 text-xs font-semibold text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
-                    >
-                      <option value="Within 1 Hour (Express)">
-                        Within 1 Hour (Express)
-                      </option>
-                      <option value="Evening (5 PM - 8 PM)">
-                        Evening (5 PM - 8 PM)
-                      </option>
-                      <option value="Before Closing">Before Closing</option>
-                    </select>
-                  </div>
-
-                  <p className="text-[11px] text-gray-600">
-                    Selected Store:{" "}
-                    <strong className="text-gray-900">
-                      {selectedBranchObj.label}
-                    </strong>
-                  </p>
+                  <textarea
+                    rows="2"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Full Delivery Address with House/Flat No., Landmark & City *"
+                    className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+                  />
                 </div>
               )}
 
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Customer Full Name *"
-                  className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                />
-                <input
-                  type="tel"
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  placeholder="Mobile Number *"
-                  className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                />
-                <input
-                  type="email"
-                  value={customerEmail}
-                  onChange={(e) => setCustomerEmail(e.target.value)}
-                  placeholder="Email for Order Receipt (Optional)"
-                  className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                />
-
-                {fulfillmentMode === "delivery" && (
-                  <div className="space-y-2 bg-orange-50/40 border border-orange-200/70 rounded-xl p-3">
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="delivery-pincode-input"
-                        className="flex items-center gap-1.5 text-[11px] font-extrabold text-gray-800"
-                      >
-                        <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-                        <span>All-India Delivery Pincode *</span>
-                      </label>
-                      <input
-                        id="delivery-pincode-input"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={pincode}
-                        onChange={(e) =>
-                          setPincode(
-                            e.target.value.replace(/\D/g, "").slice(0, 6)
-                          )
-                        }
-                        placeholder="Enter 6-digit Pincode (e.g. 380021, 110001)"
-                        className="w-full px-3 py-2 text-xs sm:text-sm font-bold text-gray-900 bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500 tabular-nums"
-                      />
-                      <p className="text-[11px] text-gray-600">
-                        {deliveryEstimate.isComplete ? (
-                          <>
-                            Location:{" "}
-                            <strong className="text-gray-900">
-                              {deliveryEstimate.place}
-                            </strong>{" "}
-                            &bull; Est. Delivery:{" "}
-                            <strong className="text-emerald-700">
-                              {deliveryEstimate.daysLabel}
-                            </strong>{" "}
-                            &bull; Charge:{" "}
-                            <strong className="text-gray-900">
-                              {deliveryEstimate.fee === 0
-                                ? "FREE"
-                                : `₹${deliveryEstimate.fee}`}
-                            </strong>
-                          </>
-                        ) : (
-                          <span>
-                            6-digit pincode daalte hi jagah, delivery days aur
-                            charge dikhenge.
-                          </span>
-                        )}
-                      </p>
-                    </div>
-
-                    <textarea
-                      rows="2"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Full Delivery Address with House/Flat No., Landmark & City *"
-                      className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                    />
-                  </div>
-                )}
-
-                <input
-                  type="text"
-                  value={orderNote}
-                  onChange={(e) => setOrderNote(e.target.value)}
-                  placeholder="Delivery / Pickup Note (Optional)"
-                  className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2.5 pt-2 border-t border-gray-100">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-extrabold uppercase tracking-wider text-gray-800">
-                  Select a Payment Method
-                </p>
-                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                  100% Genuine
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {PAYMENT_OPTIONS.map((option) => {
-                  const Icon = option.icon;
-                  const active = paymentMethod === option.id;
-
-                  return (
-                    <label
-                      key={option.id}
-                      onClick={() => setPaymentMethod(option.id)}
-                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
-                        active
-                          ? "border-orange-500 bg-orange-50/70 shadow-2xs"
-                          : "border-gray-200 hover:bg-gray-50"
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="paymentMethod"
-                        checked={active}
-                        onChange={() => setPaymentMethod(option.id)}
-                        className="mt-1 accent-orange-600 cursor-pointer"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold text-gray-900">
-                            {option.title}
-                          </span>
-                          <Icon
-                            className={`w-4 h-4 shrink-0 ${
-                              active ? "text-orange-600" : "text-gray-500"
-                            }`}
-                          />
-                        </div>
-                        <p className="text-[11px] text-gray-500 leading-snug mt-0.5">
-                          {option.subtitle}
-                        </p>
-
-                        {active && option.needsUpiInput && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-2 pt-2 border-t border-orange-200/70"
-                          >
-                            <input
-                              type="text"
-                              value={upiId}
-                              onChange={(e) => setUpiId(e.target.value)}
-                              placeholder="Enter UPI ID (e.g. name@okaxis) — Optional"
-                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
+              <input
+                type="text"
+                value={orderNote}
+                onChange={(e) => setOrderNote(e.target.value)}
+                placeholder="Delivery / Pickup Note (Optional)"
+                className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+              />
             </div>
 
             {errorMsg && (
@@ -1512,17 +1567,146 @@ const Cart = ({
               </p>
             )}
 
-            <button
-              type="submit"
-              disabled={submittingOrder}
-              className="w-full bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl transition cursor-pointer shadow-sm"
-            >
-              {submittingOrder
-                ? "Order Place Ho Raha Hai..."
-                : `Place Order • ₹${grandTotal.toLocaleString("en-IN")}`}
-            </button>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => goToStep(1)}
+                className="px-3 py-3 rounded-xl border border-gray-300 text-xs sm:text-sm font-bold text-gray-700 hover:bg-gray-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleNextFromDeliveryStep}
+                className="px-3 py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-xs sm:text-sm font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <span>Continue to Payment</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 3: PAYMENT & PLACE ORDER ALONE */}
+        {activeStep === 3 && (
+          <form
+            onSubmit={handleCheckout}
+            className="max-w-xl mx-auto bg-white rounded-xl border border-gray-200 p-4 sm:p-6 space-y-4 shadow-xs"
+          >
+            <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase text-gray-400">
+                  {fulfillmentMode === "pickup"
+                    ? "Store Pickup"
+                    : "Home Delivery"}{" "}
+                  • {customerName || "Customer"}
+                </p>
+                <p className="font-bold text-gray-900 truncate">
+                  {fulfillmentMode === "pickup"
+                    ? `${selectedBranchObj.shortLabel} • ${pickupSlot}`
+                    : `${address || "Address pending"} (${pincode})`}
+                </p>
+              </div>
+              <span className="font-black text-orange-600 tabular-nums shrink-0 text-sm">
+                ₹{grandTotal.toLocaleString("en-IN")}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-gray-800">
+                Step 3: Select a Payment Method
+              </h2>
+              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                100% Genuine
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {PAYMENT_OPTIONS.map((option) => {
+                const Icon = option.icon;
+                const active = paymentMethod === option.id;
+
+                return (
+                  <label
+                    key={option.id}
+                    onClick={() => setPaymentMethod(option.id)}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                      active
+                        ? "border-orange-500 bg-orange-50/70 shadow-2xs"
+                        : "border-gray-200 hover:bg-gray-50"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      checked={active}
+                      onChange={() => setPaymentMethod(option.id)}
+                      className="mt-1 accent-orange-600 cursor-pointer"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-extrabold text-gray-900">
+                          {option.title}
+                        </span>
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? "text-orange-600" : "text-gray-500"
+                          }`}
+                        />
+                      </div>
+                      <p className="text-[11px] text-gray-500 leading-snug mt-0.5">
+                        {option.subtitle}
+                      </p>
+
+                      {active && option.needsUpiInput && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-2 pt-2 border-t border-orange-200/70"
+                        >
+                          <input
+                            type="text"
+                            value={upiId}
+                            onChange={(e) => setUpiId(e.target.value)}
+                            placeholder="Enter UPI ID (e.g. name@okaxis) — Optional"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            {errorMsg && (
+              <p className="text-xs text-red-600 font-bold bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {errorMsg}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => goToStep(2)}
+                className="px-3.5 py-3 rounded-xl border border-gray-300 text-xs sm:text-sm font-bold text-gray-700 hover:bg-gray-50 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={submittingOrder}
+                className="flex-1 bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm py-3 rounded-xl transition cursor-pointer shadow-sm"
+              >
+                {submittingOrder
+                  ? "Order Place Ho Raha Hai..."
+                  : `Place Order • ₹${grandTotal.toLocaleString("en-IN")}`}
+              </button>
+            </div>
           </form>
-        </div>
+        )}
       </div>
 
       {showLoginModal && (

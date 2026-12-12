@@ -20,6 +20,7 @@ import {
   RefreshCw,
   AlertTriangle,
   Truck,
+  Store,
 } from "lucide-react";
 import api from "../../../api/axios";
 import {
@@ -52,25 +53,43 @@ const getOrderId = (ord, idx) =>
 
 const getOrderDbId = (ord) => (ord?._id ? String(ord._id) : "");
 
-const getTrackingNumber = (ord) =>
-  String(
+const isPickupOrder = (ord) => {
+  const mode = String(ord?.fulfillmentMode || "").trim().toLowerCase();
+  if (mode === "pickup" || mode === "store_pickup" || mode === "store pickup") {
+    return true;
+  }
+  if (mode === "delivery" || mode === "home_delivery") {
+    return false;
+  }
+  return Boolean(
+    String(ord?.pickupBranch || ord?.pickupBranchLabel || ord?.pickupSlot || "").trim()
+  );
+};
+
+const getTrackingNumber = (ord) => {
+  if (isPickupOrder(ord)) return "";
+  return String(
     ord?.trackingNumber ||
       ord?.trackingNo ||
       ord?.awbNumber ||
       ord?.tracking?.number ||
       ""
   ).trim();
+};
 
-const getCourierPartner = (ord) =>
-  String(
+const getCourierPartner = (ord) => {
+  if (isPickupOrder(ord)) return "";
+  return String(
     ord?.courierPartner ||
       ord?.courierName ||
       ord?.courier ||
       ord?.tracking?.courier ||
       ""
   ).trim();
+};
 
 const getCustomerInfo = (ord, idx) => {
+  const pickupOrder = isPickupOrder(ord);
   const cust =
     typeof ord?.customer === "object" && ord?.customer !== null
       ? ord.customer
@@ -140,10 +159,12 @@ const getCustomerInfo = (ord, idx) => {
     }
   };
 
-  pushField("Fulfillment Mode", ord?.fulfillmentMode);
+  pushField("Fulfillment Mode", pickupOrder ? "Store Pickup" : ord?.fulfillmentMode);
   pushField("Pickup Branch", ord?.pickupBranchLabel || ord?.pickupBranch);
-  pushField("Tracking Number", getTrackingNumber(ord));
-  pushField("Courier Partner", getCourierPartner(ord));
+  if (!pickupOrder) {
+    pushField("Tracking Number", getTrackingNumber(ord));
+    pushField("Courier Partner", getCourierPartner(ord));
+  }
   pushField("Landmark", landmark);
   pushField("City / Zone", city || ord?.deliveryZone);
   pushField("State", state);
@@ -437,15 +458,16 @@ const Orders = () => {
     const matchedOrder = orders.find(
       (ord, idx) => getOrderId(ord, idx) === orderId
     );
+    const pickupOrder = isPickupOrder(matchedOrder);
 
     setTrackingError("");
     setTrackingInput(
-      newStatus === OUT_FOR_DELIVERY_STATUS
+      !pickupOrder && newStatus === OUT_FOR_DELIVERY_STATUS
         ? getTrackingNumber(matchedOrder)
         : ""
     );
     setCourierInput(
-      newStatus === OUT_FOR_DELIVERY_STATUS
+      !pickupOrder && newStatus === OUT_FOR_DELIVERY_STATUS
         ? getCourierPartner(matchedOrder)
         : ""
     );
@@ -454,18 +476,19 @@ const Orders = () => {
       orderId,
       oldStatus: currentStatus || "Confirmed",
       newStatus,
+      isPickup: pickupOrder,
     });
   };
 
   const handleConfirmStatusChange = async () => {
     if (!pendingStatusChange) return;
 
-    const { orderId, newStatus } = pendingStatusChange;
-    const isOutForDelivery = newStatus === OUT_FOR_DELIVERY_STATUS;
-    const cleanTracking = trackingInput.trim();
-    const cleanCourier = courierInput.trim();
+    const { orderId, newStatus, isPickup } = pendingStatusChange;
+    const requiresTracking = !isPickup && newStatus === OUT_FOR_DELIVERY_STATUS;
+    const cleanTracking = requiresTracking ? trackingInput.trim() : "";
+    const cleanCourier = requiresTracking ? courierInput.trim() : "";
 
-    if (isOutForDelivery && !cleanTracking) {
+    if (requiresTracking && !cleanTracking) {
       setTrackingError("Out for Delivery ke liye Tracking Number zaroori hai.");
       return;
     }
@@ -478,10 +501,14 @@ const Orders = () => {
       if (currentId === orderId) {
         targetId = getOrderDbId(ord) || currentId;
         const isCancel = String(newStatus).toLowerCase() === "cancelled";
-        const nextTracking = isOutForDelivery
+        const nextTracking = isPickup
+          ? ""
+          : requiresTracking
           ? cleanTracking
           : getTrackingNumber(ord);
-        const nextCourier = isOutForDelivery
+        const nextCourier = isPickup
+          ? ""
+          : requiresTracking
           ? cleanCourier
           : getCourierPartner(ord);
 
@@ -507,7 +534,7 @@ const Orders = () => {
       return;
     }
 
-    const patchPayload = isOutForDelivery
+    const patchPayload = requiresTracking
       ? {
           status: newStatus,
           trackingNumber: cleanTracking,
@@ -529,13 +556,15 @@ const Orders = () => {
 
       const updatedOrders = optimisticOrders.map((ord, index) => {
         if (getOrderId(ord, index) !== orderId) return ord;
-        const mergedTracking =
-          data?.order?.trackingNumber ||
-          data?.order?.trackingNo ||
-          (isOutForDelivery ? cleanTracking : getTrackingNumber(ord));
-        const mergedCourier =
-          data?.order?.courierPartner ||
-          (isOutForDelivery ? cleanCourier : getCourierPartner(ord));
+        const mergedTracking = isPickup
+          ? ""
+          : data?.order?.trackingNumber ||
+            data?.order?.trackingNo ||
+            (requiresTracking ? cleanTracking : getTrackingNumber(ord));
+        const mergedCourier = isPickup
+          ? ""
+          : data?.order?.courierPartner ||
+            (requiresTracking ? cleanCourier : getCourierPartner(ord));
 
         if (data?.order) {
           return {
@@ -559,7 +588,7 @@ const Orders = () => {
       setOrders(updatedOrders);
       saveStoredOrders(updatedOrders);
       notify(
-        isOutForDelivery
+        requiresTracking
           ? `Order #${orderId} "Out for Delivery" (Tracking: ${cleanTracking}) update ho gaya.`
           : `Order #${orderId} status "${newStatus}" DB mein update ho gaya.`
       );
@@ -586,6 +615,7 @@ const Orders = () => {
     return (Array.isArray(orders) ? orders : []).map((ord, idx) => {
       const ordId = getOrderId(ord, idx);
       const dbId = getOrderDbId(ord);
+      const pickupOrder = isPickupOrder(ord);
       const customer = getCustomerInfo(ord, idx);
       const items = getOrderItems(ord);
       const total = getOrderTotal(ord, items);
@@ -612,6 +642,7 @@ const Orders = () => {
         idx,
         ordId,
         dbId,
+        isPickup: pickupOrder,
         customer,
         items,
         total,
@@ -708,7 +739,8 @@ const Orders = () => {
   const isActiveOrderLocked = isLockedOrderStatus(activeOrder?.status);
 
   const isConfirmingOutForDelivery =
-    pendingStatusChange?.newStatus === OUT_FOR_DELIVERY_STATUS;
+    pendingStatusChange?.newStatus === OUT_FOR_DELIVERY_STATUS &&
+    !pendingStatusChange?.isPickup;
 
   return (
     <div className="space-y-5">
@@ -865,6 +897,7 @@ const Orders = () => {
               ({
                 ord,
                 ordId,
+                isPickup: pickupOrder,
                 customer,
                 items,
                 total,
@@ -911,15 +944,22 @@ const Orders = () => {
                           >
                             {status}
                           </span>
-                          {trackingNumber && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
-                              <Truck className="w-3 h-3 text-orange-400" />
-                              <span>
-                                {courierPartner
-                                  ? `${courierPartner}: ${trackingNumber}`
-                                  : `AWB / Tracking: ${trackingNumber}`}
-                              </span>
+                          {pickupOrder ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                              <Store className="w-3 h-3 text-amber-700" />
+                              <span>Store Pickup</span>
                             </span>
+                          ) : (
+                            trackingNumber && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+                                <Truck className="w-3 h-3 text-orange-400" />
+                                <span>
+                                  {courierPartner
+                                    ? `${courierPartner}: ${trackingNumber}`
+                                    : `AWB / Tracking: ${trackingNumber}`}
+                                </span>
+                              </span>
+                            )
                           )}
                           <span className="text-xs text-gray-400 font-medium">
                             &bull; {formatOrderDate(ord)}
@@ -1101,7 +1141,7 @@ const Orders = () => {
                             <CreditCard className="w-3.5 h-3.5 text-orange-600" />
                             {paymentMethod}
                           </p>
-                          {trackingNumber && (
+                          {!pickupOrder && trackingNumber && (
                             <p className="text-[11px] font-bold text-orange-700 mt-1.5">
                               Tracking: {trackingNumber}
                               {courierPartner ? ` (${courierPartner})` : ""}
@@ -1191,8 +1231,8 @@ const Orders = () => {
 
             {/* Scrollable Detail Body */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-6 flex-1">
-              {/* Tracking Banner in Modal */}
-              {activeOrder.trackingNumber && (
+              {/* Tracking Banner in Modal (Only for non-pickup orders) */}
+              {!activeOrder.isPickup && activeOrder.trackingNumber && (
                 <div className="p-4 rounded-xl bg-orange-50 border border-orange-200 text-xs text-orange-950 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <Truck className="w-4 h-4 text-orange-600 shrink-0" />
@@ -1464,7 +1504,7 @@ const Orders = () => {
         </div>
       )}
 
-      {/* Confirm Status Change Popup + Tracking Number Input for Out for Delivery */}
+      {/* Confirm Status Change Popup + Tracking Number Input ONLY for Delivery Out for Delivery */}
       {pendingStatusChange && (
         <div
           onClick={() => {

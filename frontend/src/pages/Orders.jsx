@@ -37,6 +37,20 @@ const CANCEL_REASONS = [
 
 const OTHER_REASON_OPTION = "Other (Write your own reason)";
 
+const NON_CANCELLABLE_STATUSES = new Set([
+  "shipped",
+  "out for delivery",
+  "out_for_delivery",
+  "delivered",
+  "cancelled",
+  "canceled",
+]);
+
+const canCustomerCancelOrder = (status) => {
+  const normalized = String(status || "").trim().toLowerCase();
+  return !NON_CANCELLABLE_STATUSES.has(normalized);
+};
+
 const ORDER_STATUS_FILTERS = [
   "All",
   "Confirmed",
@@ -176,7 +190,7 @@ const getActiveStepIndex = (status) => {
   if (s === "delivered") return 3;
   if (s === "out for delivery") return 2;
   if (s === "shipped") return 1;
-  return 0; // Confirmed (and legacy Pending / Ready for Pickup mapped to Confirmed)
+  return 0;
 };
 
 const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
@@ -187,7 +201,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState("All");
   const [searchTerm, setSearchTerm] = useState("");
-  const [localCancellations, setLocalCancellations] = useState({}); // { [orderId]: reason }
+  const [localCancellations, setLocalCancellations] = useState({});
   const [copiedTrackingId, setCopiedTrackingId] = useState("");
 
   const [cancelTargetOrder, setCancelTargetOrder] = useState(null);
@@ -253,7 +267,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
         localCancellations[ord.id] ??
         (ord.dbId ? localCancellations[ord.dbId] : undefined);
 
-      if (localReason !== undefined) {
+      if (localReason !== undefined && canCustomerCancelOrder(ord.status)) {
         return {
           ...ord,
           status: "Cancelled",
@@ -342,6 +356,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
   };
 
   const openCancelModal = (order) => {
+    if (!canCustomerCancelOrder(order?.status)) return;
     setCancelTargetOrder(order);
     setSelectedReason(CANCEL_REASONS[0]);
     setCustomReason("");
@@ -360,6 +375,13 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
   const handlePrepareCancel = (e) => {
     e.preventDefault();
     if (!cancelTargetOrder) return;
+
+    if (!canCustomerCancelOrder(cancelTargetOrder.status)) {
+      setReasonError(
+        `Order "${cancelTargetOrder.status}" ho chuka hai, isliye ab cancel nahi ho sakta.`
+      );
+      return;
+    }
 
     const finalReason =
       selectedReason === OTHER_REASON_OPTION
@@ -383,6 +405,14 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
     if (!pendingCancelPayload || submittingCancel) return;
 
     const { order, newStatus, reason } = pendingCancelPayload;
+    if (!canCustomerCancelOrder(order?.status)) {
+      setPendingCancelPayload(null);
+      setReasonError(
+        `Order "${order.status}" ho chuka hai, isliye ab cancel nahi ho sakta.`
+      );
+      return;
+    }
+
     const orderId = order.id;
     const targetId = order.dbId || order.id;
 
@@ -492,7 +522,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
   return (
     <div className="bg-gray-100 min-h-screen py-6 sm:py-8">
       <div className="max-w-[1320px] mx-auto px-3 sm:px-6 lg:px-8 space-y-6">
-        {/* Top Hero Header + Summary Strip */}
         <div className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-6 shadow-xs space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
@@ -508,7 +537,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               </p>
             </div>
 
-            {/* Search & Refresh Controls */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <div className="relative sm:w-64">
                 <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -536,7 +564,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
             </div>
           </div>
 
-          {/* Order Status Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             {ORDER_STATUS_FILTERS.map((st) => {
               const active = statusFilter === st;
@@ -557,7 +584,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
             })}
           </div>
 
-          {/* Quick Metrics */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1 border-t border-gray-100">
             <div className="bg-orange-50/60 border border-orange-100 rounded-xl p-3">
               <p className="text-[11px] font-bold text-gray-500 uppercase">
@@ -591,7 +617,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
           </div>
         </div>
 
-        {/* Orders List */}
         {filteredOrders.length === 0 ? (
           <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center space-y-2">
             <p className="text-sm font-bold text-gray-800">
@@ -619,6 +644,7 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               const isCancelled = statusLower === "cancelled";
               const isDelivered = statusLower === "delivered";
               const isOutForDelivery = statusLower === "out for delivery";
+              const canCancel = canCustomerCancelOrder(order.status);
               const mode =
                 order.fulfillmentMode === "delivery" ? "delivery" : "pickup";
               const activeStepIndex = getActiveStepIndex(order.status);
@@ -630,7 +656,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                   key={order.id}
                   className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden hover:border-orange-300 transition"
                 >
-                  {/* Top Bar */}
                   <div className="bg-gradient-to-r from-[#131921] via-[#232F3E] to-[#131921] text-white px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs sm:text-sm">
                       <div>
@@ -699,7 +724,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                     </div>
                   </div>
 
-                  {/* Real-Time 4-Step Progress Bar + Live Tracking Strip */}
                   {!isCancelled && (
                     <div className="px-4 sm:px-6 pt-4 pb-3 bg-orange-50/40 border-b border-gray-100 space-y-3">
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -827,7 +851,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                     </div>
                   )}
 
-                  {/* Body: Items + Address/Payment Card */}
                   <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                     <div className="lg:col-span-8 space-y-3">
                       {(order.items || []).map((item, idx) => {
@@ -886,7 +909,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                       })}
                     </div>
 
-                    {/* Right Info Box */}
                     <div className="lg:col-span-4 bg-orange-50/50 border border-orange-200/70 rounded-xl p-4 space-y-3 text-xs text-gray-700">
                       <div className="flex items-center justify-between border-b border-orange-200/60 pb-2">
                         <div className="flex items-center gap-2 font-extrabold text-gray-900">
@@ -983,14 +1005,27 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
                       )}
 
                       {!isCancelled && !isDelivered && (
-                        <div className="pt-1 print:hidden">
+                        <div className="pt-1 space-y-1.5 print:hidden">
                           <button
                             type="button"
+                            disabled={!canCancel}
                             onClick={() => openCancelModal(order)}
-                            className="w-full py-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold transition cursor-pointer"
+                            className={`w-full py-2 rounded-lg text-xs font-bold transition ${
+                              canCancel
+                                ? "border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                                : "border border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed opacity-80"
+                            }`}
                           >
-                            Cancel Order
+                            {canCancel
+                              ? "Cancel Order"
+                              : `Cannot Cancel (${order.status})`}
                           </button>
+                          {!canCancel && (
+                            <p className="text-[11px] text-gray-500 text-center">
+                              Order {order.status} ho chuka hai, ab cancel nahi
+                              ho sakta.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1002,7 +1037,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
         )}
       </div>
 
-      {/* Flipkart-Style Cancel Order Reason Modal */}
       {cancelTargetOrder && (
         <div
           onClick={closeCancelModal}
@@ -1013,7 +1047,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
             onClick={(e) => e.stopPropagation()}
             className="bg-white w-full max-w-lg max-h-[90vh] rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden"
           >
-            {/* Modal Header */}
             <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
               <div>
                 <h2 className="text-sm sm:text-base font-black">
@@ -1034,7 +1067,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               </button>
             </div>
 
-            {/* Scrollable Reasons Body */}
             <div className="p-4 sm:p-5 overflow-y-auto space-y-2.5 flex-1">
               <div className="space-y-2">
                 {CANCEL_REASONS.map((reason) => {
@@ -1096,7 +1128,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
               )}
             </div>
 
-            {/* Modal Footer */}
             <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-2.5 shrink-0">
               <button
                 type="button"
@@ -1119,7 +1150,6 @@ const Orders = ({ orders = [], onReorder, onCancelOrder }) => {
         </div>
       )}
 
-      {/* Confirm Status Change Popup */}
       {pendingCancelPayload && (
         <div
           onClick={() => !submittingCancel && setPendingCancelPayload(null)}
